@@ -1,4 +1,5 @@
 import { createRequire } from 'module';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -6,8 +7,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
-process.env.HOSTNAME = process.env.HOSTNAME || '0.0.0.0';
-process.env.PORT = process.env.PORT || '3000';
+const rawPort = process.env.PORT;
+const port = rawPort && String(rawPort).trim().length > 0 ? String(rawPort).trim() : '3000';
+process.env.PORT = port;
+process.env.HOSTNAME = (process.env.HOSTNAME || '0.0.0.0').trim();
 process.env.KEEP_ALIVE_TIMEOUT = process.env.KEEP_ALIVE_TIMEOUT || '15000';
 
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS =
@@ -60,6 +63,26 @@ process.on('beforeExit', async () => {
 
 import fs from 'fs';
 
+// Intercept HTTP server listening event to log confirmed bind address and port
+const originalEmit = http.Server.prototype.emit;
+http.Server.prototype.emit = function (type, ...args) {
+  if (type === 'listening') {
+    const addr = this.address();
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        event: 'STANDALONE_SERVER_LISTENING_CONFIRMED',
+        host: typeof addr === 'object' && addr ? addr.address : process.env.HOSTNAME,
+        port: typeof addr === 'object' && addr ? addr.port : parseInt(process.env.PORT, 10),
+        family: typeof addr === 'object' && addr ? addr.family : undefined,
+        ready: true,
+        timestamp: new Date().toISOString(),
+      })
+    );
+  }
+  return originalEmit.apply(this, [type, ...args]);
+};
+
 // Resolve Next.js standalone server.js relative to app root or inside .next/standalone
 let serverEntryPath = path.resolve(__dirname, '..', 'server.js');
 if (!fs.existsSync(serverEntryPath)) {
@@ -75,6 +98,7 @@ console.log(
     event: 'STANDALONE_SERVER_STARTING',
     host: process.env.HOSTNAME,
     port: process.env.PORT,
+    portSource: rawPort && String(rawPort).trim().length > 0 ? 'environment' : 'fallback',
     gitCommit: process.env.APP_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || 'local',
     timestamp: new Date().toISOString(),
   })
