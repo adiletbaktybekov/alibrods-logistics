@@ -45,91 +45,79 @@ jobs:
 
       - name: Diagnose Serverless Containers and Active Revision
         run: |
+          set +e
           export PATH="${HOME}/yandex-cloud/bin:${PATH}"
 
           echo "================================================================="
-          echo "1. DISCOVERING CLOUD FOLDERS"
+          echo "1. SERVICE ACCOUNT INFO & PERMISSIONS"
           echo "================================================================="
-          FOLDERS_JSON=$(yc resource-manager folder list --format json 2>&1 || true)
-          echo "$FOLDERS_JSON" | jq -r '.[].id' || echo "Could not list folders via resource-manager"
+          yc config list
 
-          FOLDER_ID=$(echo "$FOLDERS_JSON" | jq -r '.[0].id // empty')
-          if [ -z "$FOLDER_ID" ]; then
-            # Fallback: check if we can get folder from registry crp27icncifk5342gp90
-            REG_JSON=$(yc container registry get crp27icncifk5342gp90 --format json 2>&1 || true)
-            FOLDER_ID=$(echo "$REG_JSON" | jq -r '.folder_id // empty')
-          fi
+          echo "--- Testing Registry Access ---"
+          yc container registry get crp27icncifk5342gp90
 
-          echo "Using Folder ID: $FOLDER_ID"
+          FOLDER_ID=$(yc container registry get crp27icncifk5342gp90 --format json 2>/dev/null | jq -r '.folder_id // empty')
+          echo "Discovered Folder ID: $FOLDER_ID"
+
           if [ -n "$FOLDER_ID" ]; then
             yc config set folder-id "$FOLDER_ID"
           fi
 
           echo "================================================================="
-          echo "2. LISTING SERVERLESS CONTAINERS"
+          echo "2. SERVERLESS CONTAINERS IN FOLDER"
           echo "================================================================="
-          CONTAINERS_JSON=$(yc serverless container list --format json 2>&1 || true)
-          echo "$CONTAINERS_JSON" | jq '.'
+          yc serverless container list
+          yc serverless container list --format json > /tmp/containers.json 2>&1
+          cat /tmp/containers.json | jq '.' 2>/dev/null || cat /tmp/containers.json
 
-          CONTAINER_COUNT=$(echo "$CONTAINERS_JSON" | jq 'length // 0' 2>/dev/null || echo "0")
-          if [ "$CONTAINER_COUNT" -eq 0 ] || [ "$CONTAINER_COUNT" = "null" ]; then
-            echo "::warning::No serverless containers found in current folder."
-            exit 0
-          fi
+          CONTAINER_ID=$(cat /tmp/containers.json 2>/dev/null | jq -r '.[0].id // empty')
+          CONTAINER_URL=$(cat /tmp/containers.json 2>/dev/null | jq -r '.[0].url // empty')
 
-          CONTAINER_ID=$(echo "$CONTAINERS_JSON" | jq -r '.[0].id')
-          CONTAINER_NAME=$(echo "$CONTAINERS_JSON" | jq -r '.[0].name')
-          CONTAINER_URL=$(echo "$CONTAINERS_JSON" | jq -r '.[0].url')
-          CONTAINER_STATUS=$(echo "$CONTAINERS_JSON" | jq -r '.[0].status')
+          echo "CONTAINER_ID: $CONTAINER_ID"
+          echo "CONTAINER_URL: $CONTAINER_URL"
 
-          echo "Container ID: $CONTAINER_ID"
-          echo "Container Name: $CONTAINER_NAME"
-          echo "Container URL: $CONTAINER_URL"
-          echo "Container Status: $CONTAINER_STATUS"
+          if [ -n "$CONTAINER_ID" ] && [ "$CONTAINER_ID" != "null" ]; then
+            echo "================================================================="
+            echo "3. REVISION DETAILS FOR CONTAINER $CONTAINER_ID"
+            echo "================================================================="
+            yc serverless container revision list --container-id "$CONTAINER_ID"
 
-          echo "================================================================="
-          echo "3. ACTIVE REVISION INSPECTION"
-          echo "================================================================="
-          REVISIONS_JSON=$(yc serverless container revision list --container-id "$CONTAINER_ID" --format json 2>&1 || true)
-          echo "All revisions:"
-          echo "$REVISIONS_JSON" | jq '.[].id'
+            REV_LIST=$(yc serverless container revision list --container-id "$CONTAINER_ID" --format json 2>/dev/null)
+            ACTIVE_REV_ID=$(echo "$REV_LIST" | jq -r '.[0].id // empty')
+            echo "Active Revision ID: $ACTIVE_REV_ID"
 
-          ACTIVE_REV_ID=$(echo "$REVISIONS_JSON" | jq -r '.[0].id // empty')
-          echo "Inspecting Active Revision: $ACTIVE_REV_ID"
+            if [ -n "$ACTIVE_REV_ID" ] && [ "$ACTIVE_REV_ID" != "null" ]; then
+              yc serverless container revision get "$ACTIVE_REV_ID" --format json > /tmp/rev.json
+              
+              echo "--- Resources (RAM, vCPU, Timeout) ---"
+              cat /tmp/rev.json | jq '{
+                id: .id,
+                status: .status,
+                image_url: .image.image_url,
+                resources: .resources,
+                execution_timeout: .execution_timeout,
+                concurrency: .concurrency,
+                connectivity: .connectivity,
+                service_account_id: .service_account_id
+              }'
 
-          REV_DETAILS=$(yc serverless container revision get "$ACTIVE_REV_ID" --format json 2>&1 || true)
-          
-          echo "--- Revision Resources ---"
-          echo "$REV_DETAILS" | jq '{
-            id: .id,
-            status: .status,
-            image: .image.image_url,
-            resources: .resources,
-            execution_timeout: .execution_timeout,
-            concurrency: .concurrency,
-            service_account_id: .service_account_id,
-            provisioned_instances: .provisioned_instances_duration
-          }'
+              echo "--- Environment Variable Names (Keys ONLY, values masked) ---"
+              cat /tmp/rev.json | jq '.image.environment | keys // []'
+            fi
 
-          echo "--- Environment Variable Names (Keys ONLY, no values) ---"
-          echo "$REV_DETAILS" | jq '.image.environment | keys // []'
+            echo "================================================================="
+            echo "4. RUNTIME LOGS"
+            echo "================================================================="
+            yc serverless container logs --container-id "$CONTAINER_ID" --limit 50
 
-          echo "--- Network & Connectivity ---"
-          echo "$REV_DETAILS" | jq '.connectivity // "none (public default)"'
+            echo "================================================================="
+            echo "5. TESTING ENDPOINT HEALTH"
+            echo "================================================================="
+            if [ -n "$CONTAINER_URL" ] && [ "$CONTAINER_URL" != "null" ]; then
+              echo "Curling ${CONTAINER_URL}/api/health:"
+              curl -i -sS -m 20 "${CONTAINER_URL}/api/health" || echo "Health check curl failed"
 
-          echo "================================================================="
-          echo "4. CONTAINER RUNTIME LOGS"
-          echo "================================================================="
-          yc serverless container logs --container-id "$CONTAINER_ID" --limit 50 2>&1 || echo "Could not read logs"
-
-          echo "================================================================="
-          echo "5. CURL CONTAINER HEALTH & ROOT ENDPOINT"
-          echo "================================================================="
-          if [ -n "$CONTAINER_URL" ]; then
-            echo "Testing /api/health with 15s timeout:"
-            curl -i -sS -m 15 "${CONTAINER_URL}/api/health" || echo "CURL /api/health failed or timed out"
-
-            echo ""
-            echo "Testing Root / with 15s timeout:"
-            curl -i -sS -m 15 -L "${CONTAINER_URL}/" || echo "CURL Root / failed or timed out"
+              echo "Curling ${CONTAINER_URL}/:"
+              curl -i -sS -m 20 -L "${CONTAINER_URL}/" || echo "Root curl failed"
+            fi
           fi
