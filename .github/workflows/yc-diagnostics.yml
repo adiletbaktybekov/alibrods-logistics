@@ -37,108 +37,40 @@ jobs:
           echo "$YC_KEY" > /tmp/sa-key.json
           chmod 600 /tmp/sa-key.json
           yc config set service-account-key /tmp/sa-key.json
-          yc config set folder-id b1g5o94r3h70k7cplfsl
+          yc config set folder-id b1gao6uj4t901fd35nlp
           echo "✅ YC CLI ready."
 
-      - name: Inspect Target Container and Active Revision
+      - name: Inspect Target Container, Revision and Cloud Logs
         run: |
           set +e
           export PATH="${HOME}/yandex-cloud/bin:${PATH}"
           CONTAINER_ID="bbau3hrfpjkbl4hngp6d"
-          FOLDER_ID="b1g5o94r3h70k7cplfsl"
+          CONTAINER_FOLDER="b1gao6uj4t901fd35nlp"
+          REGISTRY_FOLDER="b1g5o94r3h70k7cplfsl"
 
           echo "================================================================="
-          echo "1. IAM VERIFICATION: LIST CONTAINERS IN FOLDER $FOLDER_ID"
+          echo "1. LIST CONTAINERS IN FOLDER $CONTAINER_FOLDER"
           echo "================================================================="
-          yc serverless container list --folder-id "$FOLDER_ID" 2>&1 | tee /tmp/container_list_out.txt
+          yc serverless container list --folder-id "$CONTAINER_FOLDER"
 
           echo "================================================================="
-          echo "2. TARGET CONTAINER GET: $CONTAINER_ID"
+          echo "2. ACTIVE REVISION SPECIFICATION (WITHOUT SECRETS)"
           echo "================================================================="
-          yc serverless container get "$CONTAINER_ID" --format json > /tmp/container.json 2>&1
-          if [ -s /tmp/container.json ]; then
-            cat /tmp/container.json | jq '{
-              id: .id,
-              folder_id: .folder_id,
-              name: .name,
-              url: .url,
-              status: .status,
-              created_at: .created_at
-            }'
-            CONTAINER_URL=$(cat /tmp/container.json | jq -r '.url // empty')
-          else
-            echo "Failed to get container $CONTAINER_ID"
-            cat /tmp/container.json
-          fi
+          yc serverless container revision get "bbaod9jks7sadacoc4t9" --format json > /tmp/rev.json 2>&1
+          cat /tmp/rev.json | jq 'del(.image.environment)'
+
+          echo "--- Environment Variable NAMES (Keys only) ---"
+          cat /tmp/rev.json | jq '.image.environment | keys'
 
           echo "================================================================="
-          echo "3. REVISIONS LIST FOR $CONTAINER_ID"
+          echo "3. CLOUD LOGGING FOR CONTAINER IN FOLDER $CONTAINER_FOLDER"
           echo "================================================================="
-          yc serverless container revision list --container-id "$CONTAINER_ID" 2>&1 | tee /tmp/rev_list_raw.txt
-          yc serverless container revision list --container-id "$CONTAINER_ID" --format json > /tmp/revisions.json 2>/dev/null
+          yc logging read --folder-id "$CONTAINER_FOLDER" --filter 'resource_id="bbau3hrfpjkbl4hngp6d"' --limit 50 2>&1 | tee /tmp/logs_by_resource.txt
 
-          ACTIVE_REV_ID=$(cat /tmp/revisions.json 2>/dev/null | jq -r '.[0].id // empty')
-          echo "Latest Revision ID: $ACTIVE_REV_ID"
-
-          if [ -n "$ACTIVE_REV_ID" ] && [ "$ACTIVE_REV_ID" != "null" ]; then
-            echo "================================================================="
-            echo "4. ACTIVE REVISION SPECIFICATION (REDACTED: KEYS ONLY, NO VALUES)"
-            echo "================================================================="
-            yc serverless container revision get "$ACTIVE_REV_ID" --format json > /tmp/rev_detail.json 2>&1
-
-            cat /tmp/rev_detail.json | jq '{
-              revision_id: .id,
-              container_id: .container_id,
-              status: .status,
-              created_at: .created_at,
-              image_url: .image.image_url,
-              command: .image.command,
-              args: .image.args,
-              memory_bytes: .resources.memory,
-              memory_mb: ((.resources.memory // 0) / 1024 / 1024),
-              cores: .resources.cores,
-              core_fraction: .resources.core_fraction,
-              execution_timeout: .execution_timeout,
-              concurrency: .concurrency,
-              service_account_id: .service_account_id,
-              connectivity: .connectivity,
-              provisioned_instances_duration: .provisioned_instances_duration,
-              env_variable_names: (.image.environment | keys // [])
-            }'
-
-            echo "--- Specific Environment Variables Presence Check ---"
-            cat /tmp/rev_detail.json | jq '{
-              has_DATABASE_URL: (.image.environment | has("DATABASE_URL")),
-              has_DIRECT_URL: (.image.environment | has("DIRECT_URL")),
-              has_JWT_SECRET: (.image.environment | has("JWT_SECRET")),
-              has_CRON_SECRET: (.image.environment | has("CRON_SECRET")),
-              has_PORT: (.image.environment | has("PORT")),
-              has_NODE_ENV: (.image.environment | has("NODE_ENV"))
-            }'
-          fi
+          echo "--- All Recent Logs in Folder $CONTAINER_FOLDER ---"
+          yc logging read --folder-id "$CONTAINER_FOLDER" --limit 30 2>&1 | head -n 50
 
           echo "================================================================="
-          echo "5. CONTAINER LOGS (yc serverless container logs)"
+          echo "4. CURL WITH DETAILED HEADERS AND TIMING"
           echo "================================================================="
-          yc serverless container logs --container-id "$CONTAINER_ID" --limit 100 2>&1
-
-          echo "================================================================="
-          echo "6. CLOUD LOGGING VERIFICATION (yc logging read)"
-          echo "================================================================="
-          echo "--- Attempt A: Read folder logs ---"
-          yc logging read --folder-id "$FOLDER_ID" --limit 50 2>&1 | head -n 40 || echo "yc logging read folder failed"
-
-          echo "--- Attempt B: Read container resource logs ---"
-          yc logging read --folder-id "$FOLDER_ID" --resource-types serverless.container --resource-ids "$CONTAINER_ID" --limit 50 2>&1 | head -n 40 || echo "yc logging read container resource failed"
-
-          echo "================================================================="
-          echo "7. LIVE HTTP CALL TO CONTAINER"
-          echo "================================================================="
-          if [ -n "$CONTAINER_URL" ] && [ "$CONTAINER_URL" != "null" ]; then
-            echo "--- GET ${CONTAINER_URL}/api/health ---"
-            curl -i -sS -m 20 "${CONTAINER_URL}/api/health" || echo "CURL /api/health failed"
-
-            echo ""
-            echo "--- GET ${CONTAINER_URL}/ ---"
-            curl -i -sS -m 20 -L "${CONTAINER_URL}/" || echo "CURL Root / failed"
-          fi
+          curl -v -m 25 https://bbau3hrfpjkbl4hngp6d.containers.yandexcloud.net/api/health 2>&1 | head -n 40
