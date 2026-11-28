@@ -1,0 +1,135 @@
+name: Yandex Cloud Serverless Container Diagnostics
+
+on:
+  push:
+    branches:
+      - poc/ru-cloud-standalone
+    paths:
+      - '.github/workflows/yc-diagnostics.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and Configure Yandex Cloud CLI
+        env:
+          YC_KEY: ${{ secrets.YC_SERVICE_ACCOUNT_KEY }}
+        run: |
+          if [ -z "$YC_KEY" ]; then
+            echo "::error::Secret YC_SERVICE_ACCOUNT_KEY is missing."
+            exit 1
+          fi
+          echo "::add-mask::$YC_KEY"
+
+          # Install Yandex Cloud CLI
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash -s -- -a
+          echo "${HOME}/yandex-cloud/bin" >> "$GITHUB_PATH"
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+
+          # Write key file securely
+          echo "$YC_KEY" > /tmp/sa-key.json
+          chmod 600 /tmp/sa-key.json
+          yc config set service-account-key /tmp/sa-key.json
+
+          echo "✅ YC CLI installed and authenticated."
+          yc version
+
+      - name: Diagnose Serverless Containers and Active Revision
+        run: |
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+
+          echo "================================================================="
+          echo "1. DISCOVERING CLOUD FOLDERS"
+          echo "================================================================="
+          FOLDERS_JSON=$(yc resource-manager folder list --format json 2>&1 || true)
+          echo "$FOLDERS_JSON" | jq -r '.[].id' || echo "Could not list folders via resource-manager"
+
+          FOLDER_ID=$(echo "$FOLDERS_JSON" | jq -r '.[0].id // empty')
+          if [ -z "$FOLDER_ID" ]; then
+            # Fallback: check if we can get folder from registry crp27icncifk5342gp90
+            REG_JSON=$(yc container registry get crp27icncifk5342gp90 --format json 2>&1 || true)
+            FOLDER_ID=$(echo "$REG_JSON" | jq -r '.folder_id // empty')
+          fi
+
+          echo "Using Folder ID: $FOLDER_ID"
+          if [ -n "$FOLDER_ID" ]; then
+            yc config set folder-id "$FOLDER_ID"
+          fi
+
+          echo "================================================================="
+          echo "2. LISTING SERVERLESS CONTAINERS"
+          echo "================================================================="
+          CONTAINERS_JSON=$(yc serverless container list --format json 2>&1 || true)
+          echo "$CONTAINERS_JSON" | jq '.'
+
+          CONTAINER_COUNT=$(echo "$CONTAINERS_JSON" | jq 'length // 0' 2>/dev/null || echo "0")
+          if [ "$CONTAINER_COUNT" -eq 0 ] || [ "$CONTAINER_COUNT" = "null" ]; then
+            echo "::warning::No serverless containers found in current folder."
+            exit 0
+          fi
+
+          CONTAINER_ID=$(echo "$CONTAINERS_JSON" | jq -r '.[0].id')
+          CONTAINER_NAME=$(echo "$CONTAINERS_JSON" | jq -r '.[0].name')
+          CONTAINER_URL=$(echo "$CONTAINERS_JSON" | jq -r '.[0].url')
+          CONTAINER_STATUS=$(echo "$CONTAINERS_JSON" | jq -r '.[0].status')
+
+          echo "Container ID: $CONTAINER_ID"
+          echo "Container Name: $CONTAINER_NAME"
+          echo "Container URL: $CONTAINER_URL"
+          echo "Container Status: $CONTAINER_STATUS"
+
+          echo "================================================================="
+          echo "3. ACTIVE REVISION INSPECTION"
+          echo "================================================================="
+          REVISIONS_JSON=$(yc serverless container revision list --container-id "$CONTAINER_ID" --format json 2>&1 || true)
+          echo "All revisions:"
+          echo "$REVISIONS_JSON" | jq '.[].id'
+
+          ACTIVE_REV_ID=$(echo "$REVISIONS_JSON" | jq -r '.[0].id // empty')
+          echo "Inspecting Active Revision: $ACTIVE_REV_ID"
+
+          REV_DETAILS=$(yc serverless container revision get "$ACTIVE_REV_ID" --format json 2>&1 || true)
+          
+          echo "--- Revision Resources ---"
+          echo "$REV_DETAILS" | jq '{
+            id: .id,
+            status: .status,
+            image: .image.image_url,
+            resources: .resources,
+            execution_timeout: .execution_timeout,
+            concurrency: .concurrency,
+            service_account_id: .service_account_id,
+            provisioned_instances: .provisioned_instances_duration
+          }'
+
+          echo "--- Environment Variable Names (Keys ONLY, no values) ---"
+          echo "$REV_DETAILS" | jq '.image.environment | keys // []'
+
+          echo "--- Network & Connectivity ---"
+          echo "$REV_DETAILS" | jq '.connectivity // "none (public default)"'
+
+          echo "================================================================="
+          echo "4. CONTAINER RUNTIME LOGS"
+          echo "================================================================="
+          yc serverless container logs --container-id "$CONTAINER_ID" --limit 50 2>&1 || echo "Could not read logs"
+
+          echo "================================================================="
+          echo "5. CURL CONTAINER HEALTH & ROOT ENDPOINT"
+          echo "================================================================="
+          if [ -n "$CONTAINER_URL" ]; then
+            echo "Testing /api/health with 15s timeout:"
+            curl -i -sS -m 15 "${CONTAINER_URL}/api/health" || echo "CURL /api/health failed or timed out"
+
+            echo ""
+            echo "Testing Root / with 15s timeout:"
+            curl -i -sS -m 15 -L "${CONTAINER_URL}/" || echo "CURL Root / failed or timed out"
+          fi
