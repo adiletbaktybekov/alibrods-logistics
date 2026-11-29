@@ -2,6 +2,7 @@ import { prisma } from '@/database/prisma';
 import { hashPassword, verifyPassword, validateClientPassword } from '@/lib/security/password';
 import { signAuthToken } from '@/lib/security/jwt';
 import { UnauthorizedError, ConflictError, ValidationError } from '@/lib/errors';
+import { FencingService } from '@/modules/dr/fencing.service';
 import { AuditService } from '@/modules/audit/audit.service';
 import { AuditAction, UserRole } from '@prisma/client';
 import { LoginDto, RegisterClientDto } from './auth.dto';
@@ -71,6 +72,8 @@ export class AuthService {
   }
 
   public static async registerClient(dto: RegisterClientDto, ipAddress?: string, userAgent?: string) {
+    FencingService.assertNotFenced('Client Registration');
+
     const passwordCheck = validateClientPassword(dto.password);
     if (!passwordCheck.isValid) {
       throw new ValidationError(passwordCheck.error || 'Пароль должен содержать как минимум 8 символов');

@@ -4,8 +4,10 @@ import { getCurrentUser } from './auth';
 import { prisma } from '@/database/prisma';
 import { updateClientProfileSchema } from '@/modules/clients/clients.dto';
 import { revalidatePath } from 'next/cache';
+import { assertNotFenced } from '@/server/guards';
 
 export async function updateClientProfileAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Client Profile Update');
   const user = await getCurrentUser();
   if (!user) return { success: false, error: 'Не авторизован' };
 
@@ -149,6 +151,7 @@ export async function generateClientPairingCodeAction(): Promise<{
   deepLink?: string;
   error?: string;
 }> {
+  assertNotFenced('Client Telegram Pairing');
   const user = await getCurrentUser();
   if (!user || user.role !== 'CLIENT') {
     return { success: false, error: 'Доступ разрешён только авторизованным клиентам' };
@@ -185,6 +188,7 @@ export async function unlinkClientTelegramAction(): Promise<{
   success: boolean;
   error?: string;
 }> {
+  assertNotFenced('Client Telegram Unlink');
   const user = await getCurrentUser();
   if (!user || user.role !== 'CLIENT') {
     return { success: false, error: 'Доступ разрешён только авторизованным клиентам' };

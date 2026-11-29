@@ -4,6 +4,7 @@ import { TelegramBotService, TelegramIncomingUpdate } from '@/modules/telegram/b
 import { TelegramDeduplicationService } from '@/modules/telegram/deduplication.service';
 import { DatabaseRateLimiter } from '@/lib/security/rate-limit';
 import { logger, safeLogError } from '@/lib/logger';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,6 +53,15 @@ export async function POST(req: NextRequest) {
 
     if (!update || (!update.message && !update.callback_query)) {
       return NextResponse.json({ ok: true, skipped: 'No message or callback_query' });
+    }
+
+    // Fencing check: respond with 503 so Telegram retries later or fails over cleanly
+    if (FencingService.isFenced()) {
+      logger.warn('Telegram webhook update rejected: Primary node is FENCED for Disaster Recovery');
+      return NextResponse.json(
+        { error: 'PRIMARY_FENCED', message: 'Application is fenced for Disaster Recovery' },
+        { status: 503 }
+      );
     }
 
     const fromUserId = update.message?.from?.id || update.callback_query?.from?.id;

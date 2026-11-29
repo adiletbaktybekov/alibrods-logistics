@@ -1,6 +1,7 @@
 import { prisma } from '@/database/prisma';
 import { PhotoType, OrderStatus, AuditAction } from '@prisma/client';
 import { ValidationError, ForbiddenError, NotFoundError } from '@/lib/errors';
+import { FencingService } from '@/modules/dr/fencing.service';
 import { getFileStorageProvider } from '@/modules/storage/storage.service';
 import { AuditService } from '@/modules/audit/audit.service';
 import { logger } from '@/lib/logger';
@@ -25,6 +26,7 @@ export class DriverPhotoService {
     orderId: string,
     photoType: PhotoType
   ): Promise<void> {
+    FencingService.assertNotFenced('Driver Photo Session Creation');
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min TTL
 
     if (!process.env.DATABASE_URL) return;
@@ -202,6 +204,7 @@ export class DriverPhotoService {
     caption?: string;
     fileBuffer?: Buffer;
   }) {
+    FencingService.assertNotFenced('Driver Photo Upload');
     // 1. Validate size and binary format
     const validatedMimeType = this.validatePhoto(
       params.fileSizeBytes,

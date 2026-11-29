@@ -16,6 +16,7 @@ import { hashPassword, verifyPassword, validatePasswordComplexity } from '@/lib/
 import { RateLimiter } from '@/lib/security/rate-limit';
 import { AuditService } from '@/modules/audit/audit.service';
 import { signAuthToken } from '@/lib/security/jwt';
+import { assertNotFenced } from '@/server/guards';
 
 const passwordChangeRateLimiter = new RateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -137,6 +138,7 @@ export async function getAdminOrderDetailAction(orderId: string) {
 }
 
 export async function confirmOrderAction(orderId: string, comment?: string) {
+  assertNotFenced('Confirm Order');
   const user = await requireStaffUser();
   try {
     await OrdersService.confirmOrder(user, orderId, comment);
@@ -153,6 +155,7 @@ export async function confirmOrderAction(orderId: string, comment?: string) {
 }
 
 export async function rejectOrderAction(orderId: string, reason: string) {
+  assertNotFenced('Reject Order');
   const user = await requireStaffUser();
   try {
     await OrdersService.rejectOrder(user, orderId, reason);
@@ -173,6 +176,7 @@ export async function assignDriverAction(
   driverProfileId: string,
   notes?: string
 ) {
+  assertNotFenced('Assign Driver');
   const user = await requireStaffUser();
   try {
     const assignment = await OrdersService.assignDriver(user, orderId, { driverProfileId, notes });
@@ -194,6 +198,7 @@ export async function assignDriverAction(
 }
 
 export async function saveManagerNotesAction(orderId: string, notes: string) {
+  assertNotFenced('Save Manager Notes');
   const user = await requireStaffUser();
   try {
     await OrdersService.saveManagerNotes(user, orderId, notes);
@@ -219,6 +224,7 @@ export async function getDriversListAction(params: {
 }
 
 export async function createDriverAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Create Driver');
   const user = await requireStaffUser();
 
   const fullName = formData.get('fullName')?.toString() || '';
@@ -269,6 +275,7 @@ export async function getClientDetailAction(clientId: string) {
 }
 
 export async function generateDriverLinkCodeAction(driverProfileId: string) {
+  assertNotFenced('Generate Driver Link Code');
   const user = await requireStaffUser();
   try {
     const { DriverPairingService } = await import('@/modules/telegram/pairing.service');
@@ -288,6 +295,7 @@ export async function generateDriverLinkCodeAction(driverProfileId: string) {
 }
 
 export async function syncGoogleSheetsAction() {
+  assertNotFenced('Google Sheets Sync');
   const user = await requireStaffUser();
   const { GoogleSheetsSyncService } = await import(
     '@/modules/integrations/google-sheets-sync.service'
@@ -325,6 +333,7 @@ export async function createWarehouseAction(dto: {
   city: string;
   operatingHours?: string;
 }) {
+  assertNotFenced('Create Warehouse');
   const user = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN'].includes(user.role)) {
     return { success: false, error: 'Недостаточно прав для добавления склада' };
@@ -381,6 +390,7 @@ export async function updateWarehouseAction(
     operatingHours?: string;
   }
 ) {
+  assertNotFenced('Update Warehouse');
   const user = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN'].includes(user.role)) {
     return { success: false, error: 'Недостаточно прав для редактирования склада' };
@@ -429,6 +439,7 @@ export async function updateWarehouseAction(
 }
 
 export async function toggleWarehouseActiveAction(id: string, isActive: boolean) {
+  assertNotFenced('Toggle Warehouse Active');
   const user = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
     return { success: false, error: 'Недостаточно прав' };
@@ -462,6 +473,7 @@ export async function toggleWarehouseActiveAction(id: string, isActive: boolean)
 }
 
 export async function deleteWarehouseAction(id: string) {
+  assertNotFenced('Delete Warehouse');
   const user = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN'].includes(user.role)) {
     return { success: false, error: 'Недостаточно прав для удаления склада' };
@@ -540,6 +552,7 @@ export async function getStaffProfileAction() {
 }
 
 export async function changePasswordAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Change Password');
   const user = await requireStaffUser();
 
   const currentPassword = formData.get('currentPassword')?.toString() || '';
@@ -787,6 +800,7 @@ export async function generateManagerPairingCodeAction(): Promise<{
   deepLink?: string;
   error?: string;
 }> {
+  assertNotFenced('Generate Manager Pairing Code');
   let staff;
   try {
     staff = await requireStaffUser();
@@ -834,6 +848,7 @@ export async function unlinkManagerTelegramAction(): Promise<{
   success: boolean;
   error?: string;
 }> {
+  assertNotFenced('Unlink Manager Telegram');
   let staff;
   try {
     staff = await requireStaffUser();
@@ -873,6 +888,7 @@ export async function updateDriverWorkflowStatusAction(
   targetStatus: OrderStatus,
   comment?: string
 ) {
+  assertNotFenced('Update Driver Workflow Status');
   const user = await requireStaffUser();
   try {
     await OrdersService.updateDriverWorkflowStatusByManager(user, orderId, targetStatus, comment);
@@ -901,6 +917,7 @@ export async function updateOrderStatusFromListAction(
   changed?: boolean;
   error?: string;
 }> {
+  assertNotFenced('Update Order Status From List');
   try {
     const user = await requireStaffUser();
     const result = await OrdersService.updateOrderStatusByStaff(user, orderId, targetStatus, {
@@ -933,6 +950,7 @@ export async function updateOrderStatusFromListAction(
 }
 
 export async function updateAdminOrderAction(orderId: string, data: UpdateOrderDto) {
+  assertNotFenced('Update Admin Order');
   const user = await requireStaffUser();
   try {
     const updated = await OrdersService.updateOrder(user, orderId, data);
@@ -967,6 +985,7 @@ export async function getWarehouseStatsAction(params: {
 }
 
 export async function updateUserRoleAction(targetUserId: string, newRole: UserRole) {
+  assertNotFenced('Update User Role');
   const actor = await requireStaffUser();
 
   // If acting user is trying to assign SUPER_ADMIN, they MUST be SUPER_ADMIN themselves
@@ -1025,6 +1044,7 @@ export async function requireAdminUser() {
 }
 
 export async function deleteClientAction(clientId: string) {
+  assertNotFenced('Delete Client');
   try {
     const actor = await requireAdminUser();
     const result = await ClientsService.deleteClient(clientId, actor.id);
@@ -1041,6 +1061,7 @@ export async function deleteClientAction(clientId: string) {
 }
 
 export async function deleteDriverAction(driverId: string) {
+  assertNotFenced('Delete Driver');
   try {
     const actor = await requireAdminUser();
     const result = await DriversService.deleteDriver(driverId, actor.id);
@@ -1067,6 +1088,7 @@ export async function updateDriverAction(
     isActive?: boolean;
   }
 ) {
+  assertNotFenced('Update Driver');
   try {
     const actor = await requireAdminUser();
     const result = await DriversService.updateDriverByAdmin(driverProfileId, data, actor.id);
@@ -1082,6 +1104,7 @@ export async function updateDriverAction(
 }
 
 export async function unlinkDriverTelegramAction(driverProfileId: string) {
+  assertNotFenced('Unlink Driver Telegram');
   try {
     const actor = await requireAdminUser();
     const result = await DriversService.unlinkTelegram(driverProfileId, actor.id);
@@ -1099,6 +1122,7 @@ export async function updateClientAdminAction(
   clientId: string,
   data: { warehouseAddress?: string; notes?: string }
 ) {
+  assertNotFenced('Update Client Admin');
   try {
     await requireStaffUser();
     const updated = await ClientsService.updateByAdmin(clientId, data);

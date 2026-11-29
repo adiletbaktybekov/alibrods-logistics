@@ -2,6 +2,7 @@ import { prisma } from '@/database/prisma';
 import { logger } from '@/lib/logger';
 import { generateOrderNumber } from '@/lib/utils';
 import { OrderNumberService } from './order-number.service';
+import { FencingService } from '@/modules/dr/fencing.service';
 import { NotFoundError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { assertOrderAccess } from '@/server/guards';
 import { AuthenticatedUser } from '@/types/rbac';
@@ -78,6 +79,8 @@ export class OrdersService {
     dto: CreateClientOrderDto,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Client Order Creation');
+
     if (user.role !== 'CLIENT') {
       throw new ForbiddenError('Заявка может быть создана только из профиля клиента');
     }
@@ -303,6 +306,8 @@ export class OrdersService {
     dto: CreateOrderDto,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Creation');
+
     // Determine clientProfileId
     let clientId: string;
     if (user.role === 'CLIENT') {
@@ -664,6 +669,8 @@ export class OrdersService {
     dto: UpdateOrderStatusDto,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Only managers and administrators can change order status directly');
     }
@@ -743,6 +750,8 @@ export class OrdersService {
     dto: AssignDriverDto,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Only managers and administrators can assign drivers to orders');
     }
@@ -919,6 +928,8 @@ export class OrdersService {
     comment = 'Заявка подтверждена менеджером',
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Только менеджеры могут подтверждать заявки');
     }
@@ -974,6 +985,8 @@ export class OrdersService {
     reason: string,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Только менеджеры могут отклонять заявки');
     }
@@ -1029,6 +1042,8 @@ export class OrdersService {
     notes: string,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Недостаточно прав для редактирования заметок менеджера');
     }
@@ -1226,6 +1241,8 @@ export class OrdersService {
       source?: string;
     }
   ) {
+    FencingService.assertNotFenced('Order Delivery Cost Update');
+
     const allowedRoles: UserRole[] = [
       UserRole.SUPER_ADMIN,
       UserRole.ADMIN,
@@ -1314,6 +1331,8 @@ export class OrdersService {
     comment?: string,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Order Status Update');
+
     if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(user.role)) {
       throw new ForbiddenError('Только менеджеры могут управлять статусом водительского этапа');
     }

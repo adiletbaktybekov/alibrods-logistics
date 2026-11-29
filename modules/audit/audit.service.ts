@@ -4,6 +4,9 @@ import { CreateAuditLogDto, createAuditLogSchema } from './audit.dto';
 
 export class AuditService {
   public static async log(dto: CreateAuditLogDto): Promise<void> {
+    if (!process.env.DATABASE_URL) {
+      return;
+    }
     try {
       const parsed = createAuditLogSchema.safeParse(dto);
       const data = parsed.success ? parsed.data : dto;

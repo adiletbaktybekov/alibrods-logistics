@@ -4,6 +4,7 @@ import { Prisma, UserRole, AuditAction } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
 import { normalizePhoneNumber, validatePhoneNumber } from '@/lib/phone';
 import { CreateDriverProfileDto, RegisterDriverDto } from './drivers.dto';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export type DriverListItem = Prisma.DriverProfileGetPayload<{
   include: {
@@ -185,6 +186,7 @@ export class DriversService {
     performedByUserId: string,
     ipAddress?: string
   ) {
+    FencingService.assertNotFenced('Driver Registration');
     const existing = await prisma.user.findFirst({
       where: { phone: dto.phone },
     });
@@ -225,10 +227,12 @@ export class DriversService {
   }
 
   public static async create(dto: CreateDriverProfileDto) {
+    FencingService.assertNotFenced('Driver Profile Creation');
     return prisma.driverProfile.create({ data: dto });
   }
 
   public static async setAvailability(driverId: string, isAvailable: boolean) {
+    FencingService.assertNotFenced('Driver Availability Update');
     return prisma.driverProfile.update({
       where: { id: driverId },
       data: { isAvailable },
@@ -240,6 +244,7 @@ export class DriversService {
     performedByUserId: string,
     ipAddress?: string
   ): Promise<{ success: boolean; message: string }> {
+    FencingService.assertNotFenced('Driver Deletion');
     if (!process.env.DATABASE_URL) throw new Error('Database not configured');
 
     const driver = await prisma.driverProfile.findUnique({
@@ -397,6 +402,7 @@ export class DriversService {
     performedByUserId: string,
     ipAddress?: string
   ): Promise<{ success: boolean; message: string }> {
+    FencingService.assertNotFenced('Admin Driver Update');
     if (!process.env.DATABASE_URL) throw new Error('Database not configured');
 
     const driver = await prisma.driverProfile.findUnique({
@@ -486,6 +492,7 @@ export class DriversService {
     performedByUserId: string,
     ipAddress?: string
   ): Promise<{ success: boolean; message: string }> {
+    FencingService.assertNotFenced('Driver Telegram Unlink');
     if (!process.env.DATABASE_URL) throw new Error('Database not configured');
 
     const driver = await prisma.driverProfile.findUnique({

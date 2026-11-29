@@ -6,8 +6,10 @@ import { getCurrentUser } from './auth';
 import { OrdersService } from '@/modules/orders/orders.service';
 import { createClientOrderSchema, UpdateOrderDto } from '@/modules/orders/orders.dto';
 import { OrderStatus } from '@prisma/client';
+import { assertNotFenced } from '@/server/guards';
 
 export async function createOrderAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Client Order Creation');
   const user = await getCurrentUser();
   if (!user || user.role !== 'CLIENT') {
     return { success: false, error: 'Необходимо войти в систему как клиент' };
@@ -60,6 +62,7 @@ export async function createOrderAction(prevState: unknown, formData: FormData) 
 }
 
 export async function createMiniAppOrderAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Client MiniApp Order Creation');
   const user = await getCurrentUser();
   if (!user || user.role !== 'CLIENT') {
     return { success: false, error: 'Необходимо войти в систему как клиент' };
@@ -165,6 +168,7 @@ export async function getClientDashboardStats() {
 }
 
 export async function updateClientOrderAction(orderId: string, data: UpdateOrderDto) {
+  assertNotFenced('Update Client Order');
   const user = await getCurrentUser();
   if (!user || user.role !== 'CLIENT') {
     return { success: false, error: 'Необходимо войти в систему как клиент' };

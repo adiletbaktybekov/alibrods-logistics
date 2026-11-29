@@ -53,6 +53,14 @@ export class RateLimitExceededError extends AppError {
   }
 }
 
+export class PrimaryFencedError extends AppError {
+  constructor(
+    message = 'EU Primary cluster is fenced for Disaster Recovery. All write operations are suspended.'
+  ) {
+    super(message, 503, 'PRIMARY_FENCED');
+  }
+}
+
 /**
  * Checks whether an error is a Next.js navigation redirect or notFound signal.
  */

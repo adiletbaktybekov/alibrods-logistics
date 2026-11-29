@@ -7,6 +7,7 @@ import { loginSchema, registerClientSchema } from '@/modules/auth/auth.dto';
 import { verifyAuthToken } from '@/lib/security/jwt';
 import { AuthenticatedUser } from '@/types/rbac';
 import { prisma } from '@/database/prisma';
+import { assertNotFenced } from '@/server/guards';
 
 const COOKIE_NAME = 'alibros_token';
 
@@ -113,6 +114,7 @@ export async function loginAction(prevState: unknown, formData: FormData) {
 }
 
 export async function registerAction(prevState: unknown, formData: FormData) {
+  assertNotFenced('Client Registration Action');
   const companyName = formData.get('companyName')?.toString() || '';
   const contactPerson = formData.get('contactPerson')?.toString() || '';
   const warehouseAddress = formData.get('warehouseAddress')?.toString() || '';

@@ -3,6 +3,7 @@ import { isCronAuthorized } from '@/lib/security/cron-auth';
 import { GoogleSheetsSyncService } from '@/modules/integrations/google-sheets-sync.service';
 import { logger, safeLogError } from '@/lib/logger';
 import { UserRole } from '@prisma/client';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -47,6 +48,19 @@ export async function GET(request: NextRequest) {
       'Unauthorized cron sync request: invalid or missing Bearer token'
     );
     return NextResponse.json({ error: 'Unauthorized: invalid or missing cron secret' }, { status: 401 });
+  }
+
+  // Multi-Tier Fencing check: reject cron execution when Primary is fenced
+  if (FencingService.isFenced()) {
+    logger.warn('Google Sheets Cron Sync skipped: Primary node is FENCED for Disaster Recovery');
+    return NextResponse.json(
+      {
+        error: 'PRIMARY_FENCED',
+        message: 'Google Sheets sync is disabled. Primary node is fenced for Disaster Recovery.',
+        timestamp: new Date().toISOString(),
+      },
+      { status: 503 }
+    );
   }
 
   try {

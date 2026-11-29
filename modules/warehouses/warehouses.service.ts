@@ -1,5 +1,6 @@
 import { prisma } from '@/database/prisma';
 import { NotFoundError, ValidationError } from '@/lib/errors';
+import { FencingService } from '@/modules/dr/fencing.service';
 import { MarketplaceType } from '@prisma/client';
 import { CreateWarehouseDto } from './warehouses.dto';
 import {
@@ -215,6 +216,7 @@ export class WarehousesService {
   }
 
   public static async create(dto: CreateWarehouseDto) {
+    FencingService.assertNotFenced('Warehouse Creation');
     return prisma.warehouse.create({ data: dto });
   }
 }

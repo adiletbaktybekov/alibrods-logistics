@@ -3,6 +3,7 @@ import { NotFoundError, ConflictError, ForbiddenError } from '@/lib/errors';
 import { Prisma, UserRole, OrderStatus, AuditAction } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
 import { UpdateClientProfileDto } from './clients.dto';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export type ClientListItem = Prisma.ClientProfileGetPayload<{
   include: {
@@ -220,6 +221,7 @@ export class ClientsService {
   }
 
   public static async update(userId: string, dto: UpdateClientProfileDto) {
+    FencingService.assertNotFenced('Client Profile Update');
     return prisma.clientProfile.update({
       where: { userId },
       data: dto,
@@ -230,6 +232,7 @@ export class ClientsService {
     clientId: string,
     data: { warehouseAddress?: string; notes?: string }
   ) {
+    FencingService.assertNotFenced('Admin Client Update');
     return prisma.clientProfile.update({
       where: { id: clientId },
       data: {
@@ -244,6 +247,7 @@ export class ClientsService {
     performedByUserId: string,
     ipAddress?: string
   ): Promise<{ success: boolean; message: string }> {
+    FencingService.assertNotFenced('Client Deletion');
     if (!process.env.DATABASE_URL) throw new Error('Database not configured');
 
     const client = await prisma.clientProfile.findUnique({

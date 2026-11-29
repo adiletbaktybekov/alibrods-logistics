@@ -2,6 +2,7 @@ import { prisma } from '@/database/prisma';
 import { getClientTelegramBotClient } from '@/integrations/telegram/client';
 import { logger } from '@/lib/logger';
 import { NewsStatus } from '@prisma/client';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export class NewsService {
   public static async create(dto: {
@@ -10,6 +11,7 @@ export class NewsService {
     imageUrl?: string | null;
     authorId?: string;
   }) {
+    FencingService.assertNotFenced('News Creation');
     return prisma.newsArticle.create({
       data: {
         title: dto.title.trim(),
@@ -30,6 +32,7 @@ export class NewsService {
       status?: NewsStatus;
     }
   ) {
+    FencingService.assertNotFenced('News Update');
     return prisma.newsArticle.update({
       where: { id },
       data: {
@@ -42,10 +45,12 @@ export class NewsService {
   }
 
   public static async delete(id: string) {
+    FencingService.assertNotFenced('News Deletion');
     return prisma.newsArticle.delete({ where: { id } });
   }
 
   public static async archive(id: string) {
+    FencingService.assertNotFenced('News Archival');
     return prisma.newsArticle.update({
       where: { id },
       data: { status: NewsStatus.ARCHIVED },
@@ -98,6 +103,7 @@ export class NewsService {
     failedCount: number;
     error?: string;
   }> {
+    FencingService.assertNotFenced('News Publication');
     const article = await prisma.newsArticle.findUnique({ where: { id } });
     if (!article) {
       return { success: false, sentCount: 0, failedCount: 0, error: 'Новость не найдена' };

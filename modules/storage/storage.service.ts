@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from '@/lib/logger';
+import { FencingService } from '@/modules/dr/fencing.service';
 import { Readable } from 'stream';
 
 export interface UploadFileOptions {
@@ -110,6 +111,8 @@ export class S3StorageProvider implements IFileStorageProvider {
   }
 
   public async uploadFile(options: UploadFileOptions): Promise<UploadFileResult> {
+    FencingService.assertNotFenced('File Storage Upload');
+
     if (!this.isConfigured()) {
       logger.warn(
         { key: options.key, sizeBytes: options.sizeBytes },

@@ -2,6 +2,15 @@ import { UserRole } from '@prisma/client';
 import { SecurityContext, AuthenticatedUser } from '@/types/rbac';
 import { Permission, hasPermission } from '@/config/permissions';
 import { UnauthorizedError, ForbiddenError } from '@/lib/errors';
+import { FencingService } from '@/modules/dr/fencing.service';
+
+/**
+ * Asserts that the application cluster is not fenced for disaster recovery.
+ * Throws PrimaryFencedError (HTTP 503) if fenced.
+ */
+export function assertNotFenced(operationName = 'Mutating operation'): void {
+  FencingService.assertNotFenced(operationName);
+}
 
 export function requireAuth(context: SecurityContext): AuthenticatedUser {
   if (!context.user) {
