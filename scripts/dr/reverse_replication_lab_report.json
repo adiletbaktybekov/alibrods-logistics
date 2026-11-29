@@ -1,0 +1,6 @@
+{
+  "origin_none_supported": false,
+  "forward_sub_ignores_standby_writes": true,
+  "conflict_resolution": "DESYNC: Neon=DELIVERED_TO_WAREHOUSE, Standby=CANCELLED",
+  "sequence_replicated": false
+}
