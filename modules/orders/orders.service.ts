@@ -191,39 +191,71 @@ export class OrdersService {
           comment: d.comment || null,
         }));
 
-        const order = await tx.order.create({
-          data: {
-            orderNumber,
-            clientId: client.id,
-            warehouseId: primaryWarehouseId,
-            marketplace: primaryMarketplace,
-            status: OrderStatus.CREATED,
-            scheduledPickupAt,
-            totalBoxesCount,
-            totalPalletsCount,
-            clientComment: dto.clientComment,
-            destinations: {
-              create: destinationsCreateData,
+        const orderData = {
+          clientId: client.id,
+          warehouseId: primaryWarehouseId,
+          marketplace: primaryMarketplace,
+          status: OrderStatus.CREATED,
+          scheduledPickupAt,
+          totalBoxesCount,
+          totalPalletsCount,
+          clientComment: dto.clientComment,
+          destinations: {
+            create: destinationsCreateData,
+          },
+          items: {
+            create: itemsData,
+          },
+          statusHistory: {
+            create: {
+              toStatus: OrderStatus.CREATED,
+              changedById: user.id,
+              comment: 'Заявка оформлена через личный кабинет клиента',
             },
-            items: {
-              create: itemsData,
+          },
+        };
+
+        const orderInclude = {
+          warehouse: true,
+          destinations: {
+            include: { warehouse: true },
+          },
+          items: true,
+        };
+
+        let order;
+        try {
+          order = await tx.order.create({
+            data: {
+              ...orderData,
+              orderNumber,
             },
-            statusHistory: {
-              create: {
-                toStatus: OrderStatus.CREATED,
-                changedById: user.id,
-                comment: 'Заявка оформлена через личный кабинет клиента',
+            include: orderInclude,
+          });
+        } catch (err: any) {
+          if (
+            err?.code === 'P2002' &&
+            (err?.meta?.target?.includes('orderNumber') || String(err?.message || '').includes('orderNumber'))
+          ) {
+            if (dto.orderNumber) {
+              throw new ValidationError(`Заказ с номером "${dto.orderNumber}" уже существует`);
+            }
+            logger.warn(
+              { err, orderNumber },
+              'P2002 collision detected on generated orderNumber. Retrying with resilient fallback...'
+            );
+            const retryNumber = await OrderNumberService.generate(tx, { forceFallback: true });
+            order = await tx.order.create({
+              data: {
+                ...orderData,
+                orderNumber: retryNumber,
               },
-            },
-          },
-          include: {
-            warehouse: true,
-            destinations: {
-              include: { warehouse: true },
-            },
-            items: true,
-          },
-        });
+              include: orderInclude,
+            });
+          } else {
+            throw err;
+          }
+        }
 
         return order;
       }
@@ -318,53 +350,82 @@ export class OrdersService {
 
     const orderNumber = await OrderNumberService.generate(prisma);
 
-    const order = await prisma.order.create({
-      data: {
-        orderNumber,
-        clientId,
-        warehouseId: dto.warehouseId,
-        marketplace: dto.marketplace,
-        status: OrderStatus.CREATED,
-        pickupAddress: dto.pickupAddress,
-        pickupCity: dto.pickupCity,
-        pickupContactName: dto.pickupContactName,
-        pickupContactPhone: dto.pickupContactPhone,
-        scheduledPickupAt: dto.scheduledPickupAt,
-        clientComment: dto.clientComment,
-        totalBoxesCount,
-        totalPalletsCount: dto.totalPalletsCount || 0,
-        totalWeightKg: totalWeightKg > 0 ? totalWeightKg : undefined,
-        totalVolumeM3: totalVolumeM3 > 0 ? totalVolumeM3 : undefined,
-        destinations: {
-          create: [
-            {
-              warehouseId: dto.warehouseId,
-              isCustomWarehouse: false,
-              deliveryDate: dto.scheduledPickupAt || new Date(),
-              boxesCount: totalBoxesCount,
-              palletsCount: dto.totalPalletsCount || 0,
-            },
-          ],
-        },
-        items: {
-          create: itemsData,
-        },
-        statusHistory: {
-          create: {
-            toStatus: OrderStatus.CREATED,
-            changedById: user.id,
-            comment: 'Order registered by client',
+    const orderData = {
+      clientId,
+      warehouseId: dto.warehouseId,
+      marketplace: dto.marketplace,
+      status: OrderStatus.CREATED,
+      pickupAddress: dto.pickupAddress,
+      pickupCity: dto.pickupCity,
+      pickupContactName: dto.pickupContactName,
+      pickupContactPhone: dto.pickupContactPhone,
+      scheduledPickupAt: dto.scheduledPickupAt,
+      clientComment: dto.clientComment,
+      totalBoxesCount,
+      totalPalletsCount: dto.totalPalletsCount || 0,
+      totalWeightKg: totalWeightKg > 0 ? totalWeightKg : undefined,
+      totalVolumeM3: totalVolumeM3 > 0 ? totalVolumeM3 : undefined,
+      destinations: {
+        create: [
+          {
+            warehouseId: dto.warehouseId,
+            isCustomWarehouse: false,
+            deliveryDate: dto.scheduledPickupAt || new Date(),
+            boxesCount: totalBoxesCount,
+            palletsCount: dto.totalPalletsCount || 0,
           },
+        ],
+      },
+      items: {
+        create: itemsData,
+      },
+      statusHistory: {
+        create: {
+          toStatus: OrderStatus.CREATED,
+          changedById: user.id,
+          comment: 'Order registered by client',
         },
       },
-      include: {
-        items: true,
-        warehouse: true,
-        destinations: {
-          include: { warehouse: true },
-        },
+    };
+
+    const orderInclude = {
+      items: true,
+      warehouse: true,
+      destinations: {
+        include: { warehouse: true },
       },
-    });
+    };
+
+    let order;
+    try {
+      order = await prisma.order.create({
+        data: {
+          ...orderData,
+          orderNumber,
+        },
+        include: orderInclude,
+      });
+    } catch (err: any) {
+      if (
+        err?.code === 'P2002' &&
+        (err?.meta?.target?.includes('orderNumber') || String(err?.message || '').includes('orderNumber'))
+      ) {
+        logger.warn(
+          { err, orderNumber },
+          'P2002 collision detected in createOrder. Retrying with resilient fallback...'
+        );
+        const retryNumber = await OrderNumberService.generate(prisma, { forceFallback: true });
+        order = await prisma.order.create({
+          data: {
+            ...orderData,
+            orderNumber: retryNumber,
+          },
+          include: orderInclude,
+        });
+      } else {
+        throw err;
+      }
+    }
 
     await AuditService.log({
       userId: user.id,

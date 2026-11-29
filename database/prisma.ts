@@ -8,8 +8,9 @@ declare global {
   var __globalPrismaClient: PrismaClient | undefined;
 }
 
-function createPrismaClient(): PrismaClient {
+export function createPrismaClient(datasourceUrl?: string): PrismaClient {
   const client = new PrismaClient({
+    datasourceUrl: datasourceUrl || process.env.DATABASE_URL || env.DATABASE_URL,
     log:
       env.NODE_ENV === 'development'
         ? [
@@ -32,6 +33,27 @@ function createPrismaClient(): PrismaClient {
   return client;
 }
 
-export const prisma = globalThis.__globalPrismaClient ?? createPrismaClient();
+const defaultPrisma = globalThis.__globalPrismaClient ?? createPrismaClient();
+globalThis.__globalPrismaClient = defaultPrisma;
 
-globalThis.__globalPrismaClient = prisma;
+let activePrisma = defaultPrisma;
+
+export function setPrismaClient(client: PrismaClient): void {
+  activePrisma = client;
+  globalThis.__globalPrismaClient = client;
+}
+
+export const prisma: PrismaClient = new Proxy(defaultPrisma, {
+  get(_target, prop, receiver) {
+    return Reflect.get(activePrisma, prop, receiver);
+  },
+  set(_target, prop, value, receiver) {
+    return Reflect.set(activePrisma, prop, value, receiver);
+  },
+  has(_target, prop) {
+    return Reflect.has(activePrisma, prop);
+  },
+  getOwnPropertyDescriptor(_target, prop) {
+    return Reflect.getOwnPropertyDescriptor(activePrisma, prop);
+  },
+});

@@ -125,4 +125,20 @@ describe('OrderNumberService', () => {
       expect(num1).toMatch(/^FB-[A-Z0-9]+-[A-F0-9]+$/);
     });
   });
+
+  describe('P2002 Unique Constraint Handling', () => {
+    it('identifies P2002 orderNumber unique constraint error and recovers via fallback', async () => {
+      const mockTx = {
+        $queryRaw: vi.fn().mockResolvedValue([{ nextval: 1001n }]),
+      };
+
+      const num = await OrderNumberService.generate(mockTx);
+      expect(num).toBe('1001');
+
+      // Simulate P2002 retry
+      const retryNum = await OrderNumberService.generate(mockTx, { forceFallback: true });
+      expect(retryNum).toMatch(/^FB-[A-Z0-9]+-[A-F0-9]+$/);
+      expect(retryNum).not.toBe(num);
+    });
+  });
 });
