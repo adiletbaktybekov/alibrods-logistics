@@ -1,6 +1,7 @@
 import { prisma } from '@/database/prisma';
 import { logger } from '@/lib/logger';
 import { generateOrderNumber } from '@/lib/utils';
+import { OrderNumberService } from './order-number.service';
 import { NotFoundError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { assertOrderAccess } from '@/server/guards';
 import { AuthenticatedUser } from '@/types/rbac';
@@ -168,17 +169,7 @@ export class OrdersService {
       async (tx) => {
         let orderNumber = dto.orderNumber;
         if (!orderNumber) {
-          try {
-            if (typeof (tx as any).$queryRaw === 'function') {
-              const nextSeq = await (tx as any).$queryRaw<{ nextval: bigint }[]>`SELECT nextval('order_number_seq')`;
-              const seqNum = nextSeq[0]?.nextval ?? 1n;
-              orderNumber = `${seqNum}`;
-            } else {
-              orderNumber = generateOrderNumber();
-            }
-          } catch {
-            orderNumber = generateOrderNumber();
-          }
+          orderNumber = await OrderNumberService.generate(tx);
         }
 
         const itemsCount = Math.max(1, totalBoxesCount);
@@ -325,14 +316,7 @@ export class OrdersService {
       };
     });
 
-    let orderNumber: string;
-    try {
-      const seqResult = await prisma.$queryRaw<{ nextval: bigint }[]>`SELECT nextval('order_number_seq')`;
-      const seqNum = seqResult[0]?.nextval ?? 1n;
-      orderNumber = `${seqNum}`;
-    } catch {
-      orderNumber = generateOrderNumber();
-    }
+    const orderNumber = await OrderNumberService.generate(prisma);
 
     const order = await prisma.order.create({
       data: {

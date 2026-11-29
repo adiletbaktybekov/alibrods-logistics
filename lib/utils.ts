@@ -6,13 +6,23 @@ export function cn(...inputs: ClassValue[]): string {
 }
 
 /**
- * Generates an enterprise-grade order tracking number.
- * Primary numbering is sequential (1, 2, 3...) via PostgreSQL sequence.
- * This helper provides a fallback sequential/numeric identifier.
+ * Generates an enterprise-grade resilient order number fallback.
+ * Eliminates serverless cold-start duplicates by combining base-36 timestamp with cryptographic randomness.
  */
-let fallbackCounter = 1;
-export function generateOrderNumber(): string {
-  return `${fallbackCounter++}`;
+export function generateOrderNumber(prefix?: string): string {
+  const effectivePrefix = prefix ?? (typeof process !== 'undefined' && process.env?.ORDER_NUMBER_PREFIX ? process.env.ORDER_NUMBER_PREFIX : '');
+  const timestamp = Date.now().toString(36).toUpperCase();
+  
+  let randomPart = '';
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const buf = new Uint8Array(3);
+    globalThis.crypto.getRandomValues(buf);
+    randomPart = Array.from(buf).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  } else {
+    randomPart = Math.random().toString(36).substring(2, 8).toUpperCase();
+  }
+
+  return `${effectivePrefix}FB-${timestamp}-${randomPart}`;
 }
 
 export function formatDateTime(date: Date | string | number): string {

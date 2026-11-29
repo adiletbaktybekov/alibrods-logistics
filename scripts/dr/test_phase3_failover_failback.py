@@ -114,7 +114,15 @@ def run_phase3_tests() -> Dict[str, Any]:
     
     promote_sql = """
     DROP SUBSCRIPTION IF EXISTS alibros_sub;
-    SELECT setval('order_number_seq', (SELECT coalesce(max(replace("orderNumber", 'ORD-', '')::int), 1000) FROM "orders") + 50);
+    SELECT setval('order_number_seq', (
+      SELECT COALESCE(MAX(
+        CASE 
+          WHEN "orderNumber" ~ '^[0-9]+$' THEN "orderNumber"::bigint
+          WHEN "orderNumber" ~ '^[A-Za-z0-9]+-[0-9]+$' THEN substring("orderNumber" from '[0-9]+$')::bigint
+          ELSE NULL
+        END
+      ), 1000) FROM "orders"
+    ) + 50);
     """
     db_utils.run_sql("standby", promote_sql)
     t_promote_duration = round((time.time() - t_promote_start) * 1000, 2)
