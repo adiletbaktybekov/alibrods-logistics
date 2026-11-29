@@ -120,6 +120,18 @@ export class GoogleSheetsSyncService {
       .findUnique({ where: { key: 'google_sheets' } })
       .catch(() => null);
 
+    if (existingSettings && existingSettings.isEnabled === false) {
+      logger.info('Google Sheets sync skipped: integration is disabled in settings.');
+      return {
+        success: true,
+        isConfigured: true,
+        exportedCount: 0,
+        updatedCount: 0,
+        importedCostsCount: 0,
+        message: 'Синхронизация Google Sheets отключена в настройках.',
+      };
+    }
+
     const existingConfig = (existingSettings?.config as Record<string, unknown>) || {};
     const syncInProgress = existingConfig.syncInProgress === true;
     const syncStartedAt =
@@ -255,7 +267,6 @@ export class GoogleSheetsSyncService {
         },
         update: {
           lastSyncAt,
-          isEnabled: true,
           config: {
             isConfigured: true,
             serviceAccountEmail: configSummary.serviceAccountEmail,

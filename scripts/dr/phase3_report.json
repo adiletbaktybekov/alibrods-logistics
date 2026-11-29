@@ -1,0 +1,199 @@
+{
+  "suite": "Phase 3 Failover & Failback Verification",
+  "timestamp": "2026-11-29 18:04:43 UTC",
+  "stages": [
+    {
+      "stage": 1,
+      "name": "Pre-Failover Baseline Verification",
+      "passed": true,
+      "primary_orders": 13,
+      "standby_orders": 13
+    },
+    {
+      "stage": 2,
+      "name": "Hard Fencing of Old Primary",
+      "passed": true,
+      "fencing_duration_ms": 2093.07,
+      "write_blocked": true,
+      "fencing_error_captured": "ERROR:  cannot execute INSERT in a read-only transaction"
+    },
+    {
+      "stage": 3,
+      "name": "Standby Promotion to Active Primary",
+      "passed": true,
+      "rto_promotion_ms": 32.52,
+      "standby_writable": true
+    },
+    {
+      "stage": 4,
+      "name": "Failover Business Operations",
+      "passed": true,
+      "standby_orders_after_ops": 15,
+      "expected_orders": 15
+    },
+    {
+      "stage": 5,
+      "name": "Reverse CDC Synchronization (Failback)",
+      "passed": true,
+      "sync_duration_ms": 1011.17,
+      "neon_orders_count": 15,
+      "expected_orders": 15,
+      "error": null
+    },
+    {
+      "stage": 6,
+      "name": "Forward Replication Re-establishment",
+      "passed": true,
+      "slot_active": true
+    },
+    {
+      "stage": 7,
+      "name": "Post-Failback Full MD5 Consistency Audit (22/22 Tables)",
+      "passed": true,
+      "matched_count": 22,
+      "total_tables": 22,
+      "checksums": [
+        {
+          "table": "users",
+          "primary_md5": "392aadbb50283caa047bcaa2eb7621e4",
+          "standby_md5": "392aadbb50283caa047bcaa2eb7621e4",
+          "matched": true
+        },
+        {
+          "table": "client_profiles",
+          "primary_md5": "eaa39b5aef0a5d383837108b6ba966de",
+          "standby_md5": "eaa39b5aef0a5d383837108b6ba966de",
+          "matched": true
+        },
+        {
+          "table": "driver_profiles",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "manager_profiles",
+          "primary_md5": "2b5fb46a27733326cc4bbb45a97cb5e9",
+          "standby_md5": "2b5fb46a27733326cc4bbb45a97cb5e9",
+          "matched": true
+        },
+        {
+          "table": "telegram_accounts",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "telegram_pairing_codes",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "warehouses",
+          "primary_md5": "f9927f0a88cdc87a5bb2e2b10e3e3f6b",
+          "standby_md5": "f9927f0a88cdc87a5bb2e2b10e3e3f6b",
+          "matched": true
+        },
+        {
+          "table": "orders",
+          "primary_md5": "a3bc35236248e6bbb1230305ec82ed4d",
+          "standby_md5": "a3bc35236248e6bbb1230305ec82ed4d",
+          "matched": true
+        },
+        {
+          "table": "order_destinations",
+          "primary_md5": "7d2036de1d3f3099ebcd86d6818b3532",
+          "standby_md5": "7d2036de1d3f3099ebcd86d6818b3532",
+          "matched": true
+        },
+        {
+          "table": "order_items",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "order_assignments",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "order_status_history",
+          "primary_md5": "6670bac041492d2e8b6183a2bbc43b93",
+          "standby_md5": "6670bac041492d2e8b6183a2bbc43b93",
+          "matched": true
+        },
+        {
+          "table": "order_photos",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "notifications",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "audit_logs",
+          "primary_md5": "7321094b0180d8a0744cdf79c3a8cc8c",
+          "standby_md5": "7321094b0180d8a0744cdf79c3a8cc8c",
+          "matched": true
+        },
+        {
+          "table": "integration_settings",
+          "primary_md5": "e14c2bf30fa305d2924706e8c345f708",
+          "standby_md5": "e14c2bf30fa305d2924706e8c345f708",
+          "matched": true
+        },
+        {
+          "table": "idempotency_keys",
+          "primary_md5": "b5ac9927d6c69299526b86e79fbfa3b5",
+          "standby_md5": "b5ac9927d6c69299526b86e79fbfa3b5",
+          "matched": true
+        },
+        {
+          "table": "telegram_processed_updates",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "rate_limit_entries",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "driver_photo_sessions",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "news_articles",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        },
+        {
+          "table": "news_deliveries",
+          "primary_md5": "EMPTY",
+          "standby_md5": "EMPTY",
+          "matched": true
+        }
+      ]
+    }
+  ],
+  "metrics": {
+    "fencing_time_ms": 2093.07,
+    "rto_promotion_time_ms": 32.52,
+    "rpo_data_loss_records": 0,
+    "reverse_sync_time_ms": 1011.17,
+    "data_consistency_pct": 100.0
+  },
+  "overall_status": "PASS"
+}
