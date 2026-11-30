@@ -1,0 +1,156 @@
+name: Build, Push and Rollout POC Revision
+
+on:
+  push:
+    branches:
+      - poc/ru-cloud-standalone
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-poc-revision
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract commit SHA
+        id: vars
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "IMAGE_TAG=sha-$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "Building commit: $SHORT_SHA (Tag: sha-$SHORT_SHA)"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Yandex Cloud Container Registry
+        uses: yc-actions/yc-cr-login@v3
+        with:
+          yc-sa-json-credentials: ${{ secrets.YC_SERVICE_ACCOUNT_KEY }}
+
+      - name: Build and push Docker image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/alibros-poc:${{ env.IMAGE_TAG }}
+            ghcr.io/${{ github.repository_owner }}/alibros-poc:latest
+          build-args: |
+            APP_GIT_COMMIT=${{ env.IMAGE_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Push to Yandex Container Registry via Skopeo
+        run: |
+          AUTH_FILE="${HOME}/.docker/config.json"
+          SOURCE_IMAGE="ghcr.io/${{ github.repository_owner }}/alibros-poc:${{ env.IMAGE_TAG }}"
+          TARGET_TAGGED="cr.yandex/crp27icncifk5342gp90/alibros-poc:${{ env.IMAGE_TAG }}"
+          TARGET_LATEST="cr.yandex/crp27icncifk5342gp90/alibros-poc:latest"
+
+          echo "Copying to YCR: $TARGET_TAGGED"
+          skopeo copy \
+            --format v2s2 \
+            --override-os linux \
+            --override-arch amd64 \
+            --authfile "$AUTH_FILE" \
+            "docker://${SOURCE_IMAGE}" \
+            "docker://${TARGET_TAGGED}"
+
+          echo "Copying to YCR: $TARGET_LATEST"
+          skopeo copy \
+            --format v2s2 \
+            --override-os linux \
+            --override-arch amd64 \
+            --authfile "$AUTH_FILE" \
+            "docker://${SOURCE_IMAGE}" \
+            "docker://${TARGET_LATEST}"
+
+      - name: Install and Configure Yandex Cloud CLI
+        env:
+          YC_KEY: ${{ secrets.YC_SERVICE_ACCOUNT_KEY }}
+        run: |
+          echo "::add-mask::$YC_KEY"
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash -s -- -a
+          echo "${HOME}/yandex-cloud/bin" >> "$GITHUB_PATH"
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+
+          echo "$YC_KEY" > /tmp/sa-key.json
+          chmod 600 /tmp/sa-key.json
+          yc config set service-account-key /tmp/sa-key.json
+          yc config set folder-id b1gao6uj4t901fd35nlp
+          echo "✅ YC CLI configured."
+
+      - name: Deploy Revision to Serverless Container
+        env:
+          POC_DATABASE_URL: ${{ secrets.POC_DATABASE_URL }}
+          POC_DIRECT_URL: ${{ secrets.POC_DIRECT_URL }}
+          POC_JWT_SECRET: ${{ secrets.POC_JWT_SECRET }}
+          POC_CRON_SECRET: ${{ secrets.POC_CRON_SECRET }}
+        run: |
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+          echo "::add-mask::$POC_DATABASE_URL"
+          echo "::add-mask::$POC_DIRECT_URL"
+          echo "::add-mask::$POC_JWT_SECRET"
+          echo "::add-mask::$POC_CRON_SECRET"
+
+          IMAGE_URL="cr.yandex/crp27icncifk5342gp90/alibros-poc:${{ env.IMAGE_TAG }}"
+          echo "Deploying new revision for container bbau3hrfpjkbl4hngp6d..."
+          echo "Image: $IMAGE_URL"
+
+          yc serverless container revision deploy \
+            --container-id bbau3hrfpjkbl4hngp6d \
+            --image "$IMAGE_URL" \
+            --cores 1 \
+            --core-fraction 100 \
+            --memory 1GB \
+            --execution-timeout 60s \
+            --concurrency 1 \
+            --service-account-id aje2i8edhq9t6vqpm18c \
+            --environment NODE_ENV=production \
+            --environment HOSTNAME=0.0.0.0 \
+            --environment APP_GIT_COMMIT="${{ env.IMAGE_TAG }}" \
+            --environment JWT_EXPIRES_IN=7d \
+            --environment TELEGRAM_ENABLE_GROUP_NOTIFICATIONS=false \
+            --environment DATABASE_URL="$POC_DATABASE_URL" \
+            --environment DIRECT_URL="$POC_DIRECT_URL" \
+            --environment JWT_SECRET="$POC_JWT_SECRET" \
+            --environment CRON_SECRET="$POC_CRON_SECRET"
+
+      - name: Verify Deployment Health and Active Commit
+        run: |
+          sleep 5
+          CONTAINER_URL="https://bbau3hrfpjkbl4hngp6d.containers.yandexcloud.net"
+          echo "Checking health at ${CONTAINER_URL}/api/health..."
+          for i in {1..15}; do
+            RESP=$(curl -sS -m 15 "${CONTAINER_URL}/api/health" || true)
+            echo "Attempt $i: $RESP"
+            if echo "$RESP" | grep -q "${{ env.IMAGE_TAG }}"; then
+              echo "✅ Revision verified active with commit ${{ env.IMAGE_TAG }}!"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::New revision did not become active within timeout"
+          exit 1
