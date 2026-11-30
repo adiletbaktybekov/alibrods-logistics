@@ -137,8 +137,8 @@ describe('DR Phase 2: Multi-Tier Fencing & Split-Brain Prevention Suite', () => 
 
     await expect(
       OrdersService.createFromClient(mockClientUser, {
-        totalPalletsCount: '2',
-        totalBoxesCount: '10',
+        totalPalletsCount: 2,
+        totalBoxesCount: 10,
       })
     ).rejects.toThrow(PrimaryFencedError);
   });
@@ -150,8 +150,10 @@ describe('DR Phase 2: Multi-Tier Fencing & Split-Brain Prevention Suite', () => 
     await FencingService.enableFencing('operator-01', 'Order status change block test');
     expect(FencingService.isFenced()).toBe(true);
 
+    const mockStaff = { id: 'staff-admin-01', role: 'ADMIN' as const, email: 'admin@alibros.ru' };
+
     await expect(
-      OrdersService.updateStatus('order-test-123', OrderStatus.IN_TRANSIT_TO_WAREHOUSE)
+      OrdersService.updateStatus(mockStaff, 'order-test-123', { status: OrderStatus.CONFIRMED })
     ).rejects.toThrow(PrimaryFencedError);
   });
 
@@ -167,8 +169,8 @@ describe('DR Phase 2: Multi-Tier Fencing & Split-Brain Prevention Suite', () => 
 
     await expect(
       storage.uploadFile({
-        file: testBuffer,
-        fileName: 'test.jpg',
+        key: 'test.jpg',
+        buffer: testBuffer,
         mimeType: 'image/jpeg',
       })
     ).rejects.toThrow(PrimaryFencedError);
@@ -176,8 +178,10 @@ describe('DR Phase 2: Multi-Tier Fencing & Split-Brain Prevention Suite', () => 
     await expect(
       DriverPhotoService.processIncomingPhoto({
         driverProfileId: 'driver-01',
-        fileId: 'file-id-456',
-        fileSize: 1024,
+        orderId: 'order-1',
+        photoType: 'CARGO_PICKUP' as any,
+        fileSizeBytes: 1024,
+        mimeType: 'image/jpeg',
       })
     ).rejects.toThrow(PrimaryFencedError);
   });

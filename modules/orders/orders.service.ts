@@ -162,107 +162,111 @@ export class OrdersService {
       clientComment: dto.clientComment,
     };
 
-    const { result } = await IdempotencyService.runWithIdempotency(
-      {
-        key: dto.idempotencyKey,
-        userId: user.id,
-        action: 'CREATE_CLIENT_ORDER',
-        payload: idempotencyPayload,
-      },
-      async (tx) => {
-        let orderNumber = dto.orderNumber;
-        if (!orderNumber) {
-          orderNumber = await OrderNumberService.generate(tx);
-        }
+    let orderNumberOverride: string | undefined = dto.orderNumber;
+    let attempts = 0;
+    const maxAttempts = 3;
+    let createdOrder: any = null;
 
-        const itemsCount = Math.max(1, totalBoxesCount);
-        const itemsData = Array.from({ length: itemsCount }, (_, idx) => ({
-          boxNumber: idx + 1,
-          quantity: 1,
-          cargoDescription: `Грузовое место (коробка) №${idx + 1}`,
-        }));
-
-        const destinationsCreateData = rawDestinations.map((d) => ({
-          warehouseId: d.isCustomWarehouse ? null : d.warehouseId,
-          isCustomWarehouse: Boolean(d.isCustomWarehouse),
-          customWarehouseName: d.isCustomWarehouse
-            ? d.customWarehouseName?.trim() || 'Индивидуальный склад'
-            : null,
-          deliveryDate: d.deliveryDate,
-          boxesCount: d.boxesCount || 0,
-          palletsCount: d.palletsCount || 0,
-          comment: d.comment || null,
-        }));
-
-        const orderData = {
-          clientId: client.id,
-          warehouseId: primaryWarehouseId,
-          marketplace: primaryMarketplace,
-          status: OrderStatus.CREATED,
-          scheduledPickupAt,
-          totalBoxesCount,
-          totalPalletsCount,
-          clientComment: dto.clientComment,
-          destinations: {
-            create: destinationsCreateData,
+    while (attempts < maxAttempts) {
+      attempts++;
+      try {
+        const { result } = await IdempotencyService.runWithIdempotency(
+          {
+            key: dto.idempotencyKey,
+            userId: user.id,
+            action: 'CREATE_CLIENT_ORDER',
+            payload: idempotencyPayload,
           },
-          items: {
-            create: itemsData,
-          },
-          statusHistory: {
-            create: {
-              toStatus: OrderStatus.CREATED,
-              changedById: user.id,
-              comment: 'Заявка оформлена через личный кабинет клиента',
-            },
-          },
-        };
+          async (tx) => {
+            const orderNumber = orderNumberOverride || (await OrderNumberService.generate(prisma));
 
-        const orderInclude = {
-          warehouse: true,
-          destinations: {
-            include: { warehouse: true },
-          },
-          items: true,
-        };
+            const itemsCount = Math.max(1, totalBoxesCount);
+            const itemsData = Array.from({ length: itemsCount }, (_, idx) => ({
+              boxNumber: idx + 1,
+              quantity: 1,
+              cargoDescription: `Грузовое место (коробка) №${idx + 1}`,
+            }));
 
-        let order;
-        try {
-          order = await tx.order.create({
-            data: {
-              ...orderData,
-              orderNumber,
-            },
-            include: orderInclude,
-          });
-        } catch (err: any) {
-          if (
-            err?.code === 'P2002' &&
-            (err?.meta?.target?.includes('orderNumber') || String(err?.message || '').includes('orderNumber'))
-          ) {
-            if (dto.orderNumber) {
-              throw new ValidationError(`Заказ с номером "${dto.orderNumber}" уже существует`);
-            }
-            logger.warn(
-              { err, orderNumber },
-              'P2002 collision detected on generated orderNumber. Retrying with resilient fallback...'
-            );
-            const retryNumber = await OrderNumberService.generate(tx, { forceFallback: true });
-            order = await tx.order.create({
+            const destinationsCreateData = rawDestinations.map((d) => ({
+              warehouseId: d.isCustomWarehouse ? null : d.warehouseId,
+              isCustomWarehouse: Boolean(d.isCustomWarehouse),
+              customWarehouseName: d.isCustomWarehouse
+                ? d.customWarehouseName?.trim() || 'Индивидуальный склад'
+                : null,
+              deliveryDate: d.deliveryDate,
+              boxesCount: d.boxesCount || 0,
+              palletsCount: d.palletsCount || 0,
+              comment: d.comment || null,
+            }));
+
+            const orderData = {
+              clientId: client.id,
+              warehouseId: primaryWarehouseId,
+              marketplace: primaryMarketplace,
+              status: OrderStatus.CREATED,
+              scheduledPickupAt,
+              totalBoxesCount,
+              totalPalletsCount,
+              clientComment: dto.clientComment,
+              destinations: {
+                create: destinationsCreateData,
+              },
+              items: {
+                create: itemsData,
+              },
+              statusHistory: {
+                create: {
+                  toStatus: OrderStatus.CREATED,
+                  changedById: user.id,
+                  comment: 'Заявка оформлена через личный кабинет клиента',
+                },
+              },
+            };
+
+            const orderInclude = {
+              warehouse: true,
+              destinations: {
+                include: { warehouse: true },
+              },
+              items: true,
+            };
+
+            const order = await tx.order.create({
               data: {
                 ...orderData,
-                orderNumber: retryNumber,
+                orderNumber,
               },
               include: orderInclude,
             });
-          } else {
-            throw err;
+
+            return order;
+          }
+        );
+
+        createdOrder = result;
+        break;
+      } catch (err: any) {
+        if (
+          err?.code === 'P2002' &&
+          (err?.meta?.target?.includes('orderNumber') || String(err?.message || '').includes('orderNumber'))
+        ) {
+          if (dto.orderNumber) {
+            throw new ValidationError(`Заказ с номером "${dto.orderNumber}" уже существует`);
+          }
+          if (attempts < maxAttempts) {
+            logger.warn(
+              { err, attempts },
+              'P2002 collision detected on generated orderNumber. Retrying in new transaction with resilient fallback...'
+            );
+            orderNumberOverride = OrderNumberService.generateResilientFallback();
+            continue;
           }
         }
-
-        return order;
+        throw err;
       }
-    );
+    }
+
+    const result = createdOrder;
 
     // Audit log & notifications execute safely after atomic transaction COMMIT
     await AuditService.log({
