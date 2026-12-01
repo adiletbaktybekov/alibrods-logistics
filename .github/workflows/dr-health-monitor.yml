@@ -1,0 +1,26 @@
+name: DR Health Monitor (Primary & RU Standby)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  monitor-dr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run anti-flap DR health monitor (3 checks x 20s)
+        env:
+          PRIMARY_HEALTH_URL: https://www.alibros.ru/api/health
+          STANDBY_HEALTH_URL: https://ru.alibros.ru/api/health
+        run: |
+          node scripts/dr/dr-failover-monitor.mjs --checks 3 --interval-ms 20000

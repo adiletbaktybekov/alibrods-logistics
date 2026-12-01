@@ -1,0 +1,46 @@
+name: Provision Independent RU PG16 Standby VM (Manual Approval Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_budget_under_2000_rub:
+        description: 'Type APPROVE_1519_RUB_MONTH to confirm creating paid YC Compute VM (2 vCPU 20%, 2GB RAM, 20GB HDD)'
+        required: true
+        type: string
+      ssh_public_key:
+        description: 'Operator SSH public key (ssh-ed25519 ...)'
+        required: true
+        type: string
+
+jobs:
+  provision-ru-pg16:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify explicit budget approval
+        run: |
+          if [ "${{ inputs.confirm_budget_under_2000_rub }}" != "APPROVE_1519_RUB_MONTH" ]; then
+            echo "::error::Budget approval string mismatch. Aborting without creating any resources."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and configure Yandex Cloud CLI
+        env:
+          YC_KEY: ${{ secrets.YC_SERVICE_ACCOUNT_KEY }}
+        run: |
+          echo "::add-mask::$YC_KEY"
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash -s -- -a
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+          echo "$YC_KEY" > /tmp/sa-key.json
+          chmod 600 /tmp/sa-key.json
+          yc config set service-account-key /tmp/sa-key.json
+          yc config set folder-id b1gao6uj4t901fd35nlp
+
+      - name: Provision alibros-ru-pg16-standby VM
+        run: |
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+          echo "${{ inputs.ssh_public_key }}" > /tmp/operator_key.pub
+          SSH_PUB_KEY=/tmp/operator_key.pub ./infra/yandex-cloud/db/provision-ru-pg16-vm.sh
