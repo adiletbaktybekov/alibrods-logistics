@@ -2,6 +2,7 @@ import 'server-only';
 import { PrismaClient } from '@prisma/client';
 import { logger } from '@/lib/logger';
 import { env } from '@/config/env';
+import { isReadOnlyPrismaOperation, withReadRetry } from './prisma-retry';
 
 declare global {
   // eslint-disable-next-line no-var
@@ -30,7 +31,23 @@ export function createPrismaClient(datasourceUrl?: string): PrismaClient {
     );
   }
 
-  return client;
+  const extended = client.$extends({
+    query: {
+      $allModels: {
+        async $allOperations({ operation, args, query }) {
+          if (!isReadOnlyPrismaOperation(operation)) {
+            return query(args);
+          }
+          return withReadRetry(operation, () => query(args), {
+            maxRetries: 2,
+            baseDelayMs: 150,
+          });
+        },
+      },
+    },
+  });
+
+  return extended as unknown as PrismaClient;
 }
 
 const defaultPrisma = globalThis.__globalPrismaClient ?? createPrismaClient();

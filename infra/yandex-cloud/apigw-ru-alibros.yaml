@@ -3,34 +3,45 @@ info:
   title: alibros-ru-gateway
   version: 1.0.0
   description: >
-    Yandex API Gateway OpenAPI specification for routing https://ru.alibros.ru
+    Yandex API Gateway OpenAPI 3.0 specification for routing https://ru.alibros.ru
     to Yandex Cloud Serverless Container (Next.js App Router standalone).
-    Preserves all HTTP methods, paths, query strings, cookies (alibros_token),
+    Preserves all HTTP methods, nested paths, query strings, cookies (alibros_token),
     Server Actions (POST with Next-Action header), and multipart/JSON payloads.
 
-# NOTE on Next.js Server Actions & Cookies:
-# - next.config.mjs includes 'ru.alibros.ru' in experimental.serverActions.allowedOrigins
-#   so POST Server Actions succeed even when proxied behind API Gateway.
-# - API Gateway payload limit is 3.5 MB; photo uploads should stay within this limit
-#   or use direct pre-signed S3 URLs.
+# Compatibility notes:
+# - next.config.mjs includes 'ru.alibros.ru' in experimental.serverActions.allowedOrigins.
+# - Service account ${SERVICE_ACCOUNT_ID} MUST have role
+#   'serverless-containers.containerInvoker' on container ${CONTAINER_ID}.
+# - API Gateway request/response payload limit is 3.5 MB; execution timeout is aligned
+#   with container --execution-timeout 60s.
 
 paths:
   /:
     x-yc-apigateway-any-method:
+      summary: Proxy root path to AliBros Serverless Container
+      operationId: proxyRoot
       x-yc-apigateway-integration:
         type: serverless_containers
         container_id: ${CONTAINER_ID}
         service_account_id: ${SERVICE_ACCOUNT_ID}
+        timeout: 60s
 
   /{proxy+}:
     x-yc-apigateway-any-method:
+      summary: Proxy all nested paths to AliBros Serverless Container
+      operationId: proxyAll
       parameters:
         - name: proxy
           in: path
-          required: true
+          required: false
+          description: Greedy path segment forwarded to Next.js App Router
           schema:
             type: string
+            default: '-'
+          style: simple
+          explode: false
       x-yc-apigateway-integration:
         type: serverless_containers
         container_id: ${CONTAINER_ID}
         service_account_id: ${SERVICE_ACCOUNT_ID}
+        timeout: 60s
