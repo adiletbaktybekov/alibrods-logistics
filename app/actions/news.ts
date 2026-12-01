@@ -6,12 +6,14 @@ import { NewsService } from '@/modules/news/news.service';
 import { NewsStatus } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/database/prisma';
+import { assertNotFenced } from '@/server/guards';
 
 export async function createNewsAction(dto: {
   title: string;
   content: string;
   imageUrl?: string;
 }) {
+  assertNotFenced('Create News');
   const staff = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(staff.role)) {
     return { success: false, error: 'Недостаточно прав для создания новости' };
@@ -51,6 +53,7 @@ export async function updateNewsAction(
     status?: NewsStatus;
   }
 ) {
+  assertNotFenced('Update News');
   const staff = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(staff.role)) {
     return { success: false, error: 'Недостаточно прав' };
@@ -71,6 +74,7 @@ export async function updateNewsAction(
 }
 
 export async function publishNewsAction(id: string) {
+  assertNotFenced('Publish News');
   const staff = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN'].includes(staff.role)) {
     return {
@@ -98,6 +102,7 @@ export async function publishNewsAction(id: string) {
 }
 
 export async function archiveNewsAction(id: string) {
+  assertNotFenced('Archive News');
   const staff = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER'].includes(staff.role)) {
     return { success: false, error: 'Недостаточно прав' };
@@ -117,6 +122,7 @@ export async function archiveNewsAction(id: string) {
 }
 
 export async function deleteNewsAction(id: string) {
+  assertNotFenced('Delete News');
   const staff = await requireStaffUser();
   if (!['SUPER_ADMIN', 'ADMIN'].includes(staff.role)) {
     return { success: false, error: 'Удаление новостей разрешено только администраторам' };
@@ -136,6 +142,7 @@ export async function deleteNewsAction(id: string) {
 }
 
 export async function toggleNewsNotificationsAction(enabled: boolean) {
+  assertNotFenced('Toggle News Notifications');
   const user = await getCurrentUser();
   if (!user) {
     return { success: false, error: 'Требуется авторизация' };

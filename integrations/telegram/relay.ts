@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { DatabaseRateLimiter } from '@/lib/security/rate-limit';
+import { FencingService } from '@/modules/dr/fencing.service';
 
 export const ALLOWED_TELEGRAM_RELAY_BOTS = ['client', 'driver', 'manager'] as const;
 export type TelegramRelayBotRole = (typeof ALLOWED_TELEGRAM_RELAY_BOTS)[number];
@@ -105,6 +106,15 @@ function resolveBotToken(bot: TelegramRelayBotRole): string {
 
 export async function handleTelegramRelayRequest(request: NextRequest): Promise<NextResponse> {
   const startedAt = Date.now();
+
+  // 0. Block outbound Telegram relay when node is fenced (prevents duplicate notifications during DR)
+  if (FencingService.isFenced()) {
+    logger.warn({ event: 'TELEGRAM_RELAY_REJECTED', reason: 'node_fenced' });
+    return NextResponse.json(
+      { ok: false, error: 'PRIMARY_FENCED', description: 'Node is fenced for Disaster Recovery' },
+      { status: 503 }
+    );
+  }
 
   // 1. Enforce HTTPS in production
   if (process.env.NODE_ENV === 'production' && !isHttpsRequest(request)) {

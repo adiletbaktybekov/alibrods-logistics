@@ -5,7 +5,7 @@ import { AuditAction } from '@prisma/client';
 import { FencingCertificate, FencingState, FencingStatus } from './fencing.types';
 import { FencingStateMachine } from './fencing-state-machine';
 import { LiveFencingInfrastructureAdapter, MockFencingInfrastructureAdapter } from './fencing-infra.adapter';
-import { setEdgeClusterFenced } from './fencing-edge';
+import { setEdgeClusterFenced, isStandbyNode, isStandbyWriteAuthorized } from './fencing-edge';
 
 /**
  * Enterprise Application-Level Fencing & Maintenance Mode Service.
@@ -48,21 +48,31 @@ export class FencingService {
    * 3. State machine status: PRIMARY_FENCED, STANDBY_PROMOTION_ALLOWED, STANDBY_ACTIVE
    */
   public static isFenced(): boolean {
-    if (this.inMemoryFenced) {
+    try {
+      if (this.inMemoryFenced) {
+        return true;
+      }
+
+      if (process.env.MAINTENANCE_MODE === 'true' || process.env.PRIMARY_FENCED === 'true') {
+        return true;
+      }
+
+      // Safe-by-default: standby nodes cannot accept writes unless explicitly authorized
+      if (isStandbyNode() && !isStandbyWriteAuthorized()) {
+        return true;
+      }
+
+      const state = this.stateMachine.getState();
+      return (
+        state === FencingState.PRIMARY_FENCED ||
+        state === FencingState.STANDBY_PROMOTION_ALLOWED ||
+        state === FencingState.STANDBY_ACTIVE ||
+        state === FencingState.FENCING_IN_PROGRESS
+      );
+    } catch (err) {
+      logger.error({ err }, 'FENCING_CHECK_ERROR: Failing closed and blocking writes.');
       return true;
     }
-
-    if (process.env.MAINTENANCE_MODE === 'true' || process.env.PRIMARY_FENCED === 'true') {
-      return true;
-    }
-
-    const state = this.stateMachine.getState();
-    return (
-      state === FencingState.PRIMARY_FENCED ||
-      state === FencingState.STANDBY_PROMOTION_ALLOWED ||
-      state === FencingState.STANDBY_ACTIVE ||
-      state === FencingState.FENCING_IN_PROGRESS
-    );
   }
 
   /**
@@ -71,12 +81,18 @@ export class FencingService {
    */
   public static assertNotFenced(operationName = 'Mutating operation'): void {
     if (this.isFenced()) {
+      let currentState = 'FENCING_ERROR_FAIL_CLOSED';
+      try {
+        currentState = this.stateMachine.getState();
+      } catch {
+        // Keep fail-closed fallback state string
+      }
       logger.warn(
-        { operation: operationName, state: this.stateMachine.getState() },
-        'WRITE_MUTATION_BLOCKED: Primary is fenced. Operation rejected with PRIMARY_FENCED (503).'
+        { operation: operationName, state: currentState },
+        'WRITE_MUTATION_BLOCKED: Node is fenced. Operation rejected with PRIMARY_FENCED (503).'
       );
       throw new PrimaryFencedError(
-        `EU Primary cluster is fenced for Disaster Recovery. ${operationName} is suspended.`
+        `Cluster node is fenced for Disaster Recovery. ${operationName} is suspended.`
       );
     }
   }
@@ -167,6 +183,9 @@ export class FencingService {
     setEdgeClusterFenced(false);
     delete process.env.MAINTENANCE_MODE;
     delete process.env.PRIMARY_FENCED;
+    delete process.env.APP_ROLE;
+    delete process.env.APP_REGION;
+    delete process.env.STANDBY_WRITE_ENABLED;
     this.mockAdapter.reset();
     this.stateMachine.resetToPrimaryActive();
   }

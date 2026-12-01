@@ -135,13 +135,20 @@ export class FencingStateMachine {
     // -------------------------------------------------------------
     const infraErrors: string[] = [];
 
-    // 1. Suspend Neon Compute
+    // 1. Suspend Neon Compute & verify suspended
+    const neonProjectId = options.neonProjectId || 'empty-sound-82276234';
+    const neonEndpointId = options.neonEndpointId || 'ep-flat-art-bhjc7cgt';
     const neonRes: FencingInfraResult = await this.adapter.suspendPrimaryCompute(
-      options.neonProjectId || 'empty-sound-82276234',
-      options.neonEndpointId || 'ep-flat-art-bhjc7cgt'
+      neonProjectId,
+      neonEndpointId
     );
     if (!neonRes.success) {
       infraErrors.push(`Neon Fencing Failed: ${neonRes.error}`);
+    } else {
+      const suspendedVerified = await this.adapter.verifyComputeSuspended(neonProjectId, neonEndpointId);
+      if (!suspendedVerified) {
+        infraErrors.push('Neon Compute Suspension Verification Failed');
+      }
     }
 
     // 2. Revoke Vercel Traffic
@@ -156,7 +163,10 @@ export class FencingStateMachine {
     let terminatedSessions = 0;
     try {
       terminatedSessions = await this.adapter.terminateActiveConnections(options.dbClient);
-      await this.adapter.setDatabaseReadOnly(options.dbClient);
+      const readOnlyRes = await this.adapter.setDatabaseReadOnly(options.dbClient);
+      if (!readOnlyRes.success) {
+        infraErrors.push(`Database Read-Only Failed: ${readOnlyRes.error || 'UNKNOWN_ERROR'}`);
+      }
     } catch (dbErr: any) {
       infraErrors.push(`Database Session Termination Failed: ${dbErr?.message}`);
     }

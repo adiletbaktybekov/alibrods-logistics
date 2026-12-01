@@ -37,11 +37,13 @@ export class AuthService {
       throw new UnauthorizedError('Неверный номер Telegram или пароль');
     }
 
-    // Update last login timestamp
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
+    // Update last login timestamp & audit log only when node is allowed to write
+    if (!FencingService.isFenced()) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      });
+    }
 
     const token = await signAuthToken({
       userId: user.id,
@@ -51,14 +53,16 @@ export class AuthService {
       tokenVersion: user.tokenVersion ?? 1,
     });
 
-    await AuditService.log({
-      userId: user.id,
-      action: AuditAction.LOGIN,
-      resource: 'User',
-      resourceId: user.id,
-      ipAddress,
-      userAgent,
-    });
+    if (!FencingService.isFenced()) {
+      await AuditService.log({
+        userId: user.id,
+        action: AuditAction.LOGIN,
+        resource: 'User',
+        resourceId: user.id,
+        ipAddress,
+        userAgent,
+      });
+    }
 
     return {
       token,

@@ -8,6 +8,7 @@ import { AuthService } from '@/modules/auth/auth.service';
 import { TelegramService } from '@/modules/telegram/telegram.service';
 import { UserRole } from '@prisma/client';
 import { getCurrentUser } from './auth';
+import { assertNotFenced } from '@/server/guards';
 
 const COOKIE_NAME = 'alibros_token';
 
@@ -121,6 +122,7 @@ export async function linkMiniAppAccountAction(
   loginInput: string,
   passwordInput: string
 ) {
+  assertNotFenced('MiniApp Account Link');
   const botToken =
     process.env.TELEGRAM_CLIENT_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '';
   const validation = validateTelegramInitData(initData, botToken);

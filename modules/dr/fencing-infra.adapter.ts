@@ -180,30 +180,31 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
   }
 
   public async terminateActiveConnections(dbClient?: any): Promise<number> {
-    if (!dbClient || typeof dbClient.$executeRawUnsafe !== 'function') {
-      logger.warn('No active dbClient provided to terminateActiveConnections');
-      return 0;
+    if (!dbClient || typeof dbClient.$queryRawUnsafe !== 'function') {
+      logger.error('No active dbClient ($queryRawUnsafe) provided to terminateActiveConnections');
+      throw new Error('NO_DB_CLIENT_FOR_SESSION_TERMINATION');
     }
 
-    try {
-      // Terminate all backend queries except our own session
-      const terminated = await dbClient.$executeRawUnsafe(`
-        SELECT count(*)::int FROM (
-          SELECT pg_terminate_backend(pid) 
-          FROM pg_stat_activity 
-          WHERE pid <> pg_backend_pid() 
-            AND datname = current_database()
-        ) t;
-      `);
-      return Number(terminated || 0);
-    } catch (err) {
-      logger.error({ err }, 'Error terminating active backend connections');
-      return 0;
-    }
+    // Use $queryRawUnsafe (NOT $executeRawUnsafe) so PostgreSQL returns the actual integer count
+    const rows = (await dbClient.$queryRawUnsafe(`
+      SELECT count(*)::int AS terminated FROM (
+        SELECT pg_terminate_backend(pid)
+        FROM pg_stat_activity
+        WHERE pid <> pg_backend_pid()
+          AND datname = current_database()
+      ) t;
+    `)) as Array<{ terminated?: number | bigint }>;
+
+    const count = rows?.[0]?.terminated;
+    return Number(count ?? 0);
   }
 
   public async setDatabaseReadOnly(dbClient?: any): Promise<FencingInfraResult> {
-    if (!dbClient || typeof dbClient.$executeRawUnsafe !== 'function') {
+    if (
+      !dbClient ||
+      typeof dbClient.$queryRawUnsafe !== 'function' ||
+      typeof dbClient.$executeRawUnsafe !== 'function'
+    ) {
       return {
         success: false,
         target: 'DATABASE',
@@ -213,13 +214,29 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
     }
 
     try {
-      await dbClient.$executeRawUnsafe(`
-        ALTER DATABASE current_database() SET default_transaction_read_only = on;
-      `);
+      // PostgreSQL ALTER DATABASE requires a static identifier, NOT current_database() function call.
+      const rows = (await dbClient.$queryRawUnsafe(
+        `SELECT current_database() AS db_name;`
+      )) as Array<{ db_name?: string }>;
+      const dbName = rows?.[0]?.db_name;
+
+      if (!dbName || !/^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$/.test(dbName)) {
+        return {
+          success: false,
+          target: 'DATABASE',
+          operation: 'set_read_only',
+          error: `INVALID_DATABASE_IDENTIFIER: ${String(dbName)}`,
+        };
+      }
+
+      await dbClient.$executeRawUnsafe(
+        `ALTER DATABASE "${dbName}" SET default_transaction_read_only = on;`
+      );
       return {
         success: true,
         target: 'DATABASE',
         operation: 'set_read_only',
+        details: { database: dbName, default_transaction_read_only: 'on' },
       };
     } catch (err) {
       return {
@@ -232,27 +249,100 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
   }
 
   public async revokeVercelTraffic(projectId: string): Promise<FencingInfraResult> {
-    const token = process.env.VERCEL_TOKEN;
+    const token = process.env.VERCEL_TOKEN?.trim();
     if (!token) {
       return {
         success: false,
         target: 'VERCEL',
         operation: 'revoke_traffic',
-        error: 'VERCEL_TOKEN_NOT_CONFIGURED',
+        error: 'VERCEL_TOKEN_NOT_CONFIGURED: Cannot fence Vercel Primary automatically; promotion blocked.',
       };
     }
 
-    // In production, update edge firewall or maintenance environment variable
-    return {
-      success: true,
-      target: 'VERCEL',
-      operation: 'revoke_traffic',
-      details: { projectId, action: 'traffic_gated' },
-    };
+    if (!projectId || !projectId.trim()) {
+      return {
+        success: false,
+        target: 'VERCEL',
+        operation: 'revoke_traffic',
+        error: 'VERCEL_PROJECT_ID_REQUIRED',
+      };
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const teamQuery = process.env.VERCEL_TEAM_ID
+        ? `&teamId=${encodeURIComponent(process.env.VERCEL_TEAM_ID)}`
+        : '';
+      const url = `https://api.vercel.com/v10/projects/${encodeURIComponent(projectId)}/env?upsert=true${teamQuery}`;
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          key: 'PRIMARY_FENCED',
+          value: 'true',
+          type: 'plain',
+          target: ['production'],
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        return {
+          success: false,
+          target: 'VERCEL',
+          operation: 'revoke_traffic',
+          error: `Vercel API HTTP ${res.status}: ${text.slice(0, 200)}`,
+        };
+      }
+
+      return {
+        success: true,
+        target: 'VERCEL',
+        operation: 'revoke_traffic',
+        details: { projectId, envKey: 'PRIMARY_FENCED', value: 'true' },
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        target: 'VERCEL',
+        operation: 'revoke_traffic',
+        error: `Vercel API network failure: ${message}`,
+      };
+    }
   }
 
   public async isNetworkReachable(region: 'EU' | 'RU'): Promise<boolean> {
-    // Health probe to target region
-    return true;
+    const probeUrl =
+      region === 'EU'
+        ? process.env.PRIMARY_HEALTH_URL?.trim()
+        : process.env.STANDBY_HEALTH_URL?.trim();
+
+    if (!probeUrl) {
+      logger.warn({ region }, 'Health probe URL not configured; failing closed (unreachable).');
+      return false;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(probeUrl, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      return res.ok;
+    } catch (err) {
+      logger.warn({ region, err }, 'Region health probe failed');
+      return false;
+    }
   }
 }
