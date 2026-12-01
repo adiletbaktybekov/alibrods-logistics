@@ -151,6 +151,97 @@ describe('DR Stage 1 Hardening: Fencing, Safe Standby Default, Live Adapter & He
       expect(resApiErr.error).toContain('Vercel API HTTP 403');
     });
 
+    it('revokeVercelTraffic returns failure when env is updated but running deployment still accepts writes (redeploy not yet active)', async () => {
+      process.env.VERCEL_TOKEN = 'fake-token';
+      process.env.PRIMARY_BASE_URL = 'https://www.alibros.ru';
+
+      // 1st fetch: Vercel Env API upsert succeeds (200)
+      // 2nd fetch: Live deployment probe still responds 200 (NOT 503 PRIMARY_FENCED!)
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ created: true }), { status: 200 }))
+        .mockResolvedValueOnce(new Response('OK', { status: 200 }));
+
+      const adapter = new LiveFencingInfrastructureAdapter();
+      const res = await adapter.revokeVercelTraffic('alibros-logistics');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('VERCEL_LIVE_DEPLOYMENT_NOT_FENCED');
+    });
+
+    it('revokeVercelTraffic succeeds ONLY when live deployment probe confirms HTTP 503 PRIMARY_FENCED', async () => {
+      process.env.VERCEL_TOKEN = 'fake-token';
+      process.env.PRIMARY_BASE_URL = 'https://www.alibros.ru';
+
+      vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ created: true }), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'PRIMARY_FENCED' }), {
+            status: 503,
+            headers: { 'x-cluster-fenced': 'true' },
+          })
+        );
+
+      const adapter = new LiveFencingInfrastructureAdapter();
+      const res = await adapter.revokeVercelTraffic('alibros-logistics');
+      expect(res.success).toBe(true);
+      expect(res.details?.liveDeploymentVerified503).toBe(true);
+    });
+
+    it('executes setDatabaseReadOnly STRICTLY BEFORE terminateActiveConnections and rejects forceOverride bypass', async () => {
+      const callOrder: string[] = [];
+      const orderedAdapter = {
+        suspendPrimaryCompute: vi.fn().mockResolvedValue({ success: true, target: 'NEON' as const, operation: 'suspend' }),
+        verifyComputeSuspended: vi.fn().mockResolvedValue(true),
+        revokeVercelTraffic: vi.fn().mockResolvedValue({ success: true, target: 'VERCEL' as const, operation: 'revoke_traffic' }),
+        setDatabaseReadOnly: vi.fn().mockImplementation(async () => {
+          callOrder.push('setDatabaseReadOnly');
+          return { success: true, target: 'DATABASE' as const, operation: 'set_read_only' };
+        }),
+        terminateActiveConnections: vi.fn().mockImplementation(async () => {
+          callOrder.push('terminateActiveConnections');
+          return 4;
+        }),
+        isNetworkReachable: vi.fn().mockResolvedValue(false),
+      };
+
+      const sm = new FencingStateMachine(orderedAdapter);
+      const res = await sm.executeFencing({ operatorId: 'op-1', reason: 'order check' });
+      expect(res.success).toBe(true);
+      expect(callOrder).toEqual(['setDatabaseReadOnly', 'terminateActiveConnections']);
+
+      // Verify forceOverride CANNOT bypass failed fencing
+      const failingAdapter = {
+        ...orderedAdapter,
+        revokeVercelTraffic: vi.fn().mockResolvedValue({
+          success: false,
+          target: 'VERCEL' as const,
+          operation: 'revoke_traffic',
+          error: 'VERCEL_LIVE_DEPLOYMENT_NOT_FENCED',
+        }),
+      };
+      const smFail = new FencingStateMachine(failingAdapter);
+      const failRes = await smFail.executeFencing({
+        operatorId: 'op-1',
+        reason: 'override attempt',
+        forceOverride: true,
+      });
+      expect(failRes.success).toBe(false);
+      expect(failRes.certificate).toBeUndefined();
+    });
+
+    it('fail-closed / fenced standby does NOT block GET requests to public pages or /api/health', () => {
+      process.env.APP_ROLE = 'standby';
+      delete process.env.STANDBY_WRITE_ENABLED;
+
+      const getHome = new NextRequest('https://ru.alibros.ru/', { method: 'GET' });
+      const resHome = middleware(getHome);
+      expect(resHome.status).toBe(200);
+      expect(resHome.headers.get('X-Cluster-Fenced')).toBe('true');
+
+      const getHealth = new NextRequest('https://ru.alibros.ru/api/health', { method: 'GET' });
+      const resHealth = middleware(getHealth);
+      expect(resHealth.status).toBe(200);
+    });
+
     it('isNetworkReachable fails closed (returns false) when probe URL is unconfigured or unreachable', async () => {
       delete process.env.PRIMARY_HEALTH_URL;
       const adapter = new LiveFencingInfrastructureAdapter();

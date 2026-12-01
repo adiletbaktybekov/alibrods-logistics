@@ -11,8 +11,13 @@ export async function GET() {
 
   if (process.env.DATABASE_URL) {
     try {
-      // Light ping to check DB connectivity if configured
-      await prisma.$queryRaw`SELECT 1`;
+      // Light ping with bounded 5s timeout so healthcheck never hangs on network partition
+      await Promise.race([
+        prisma.$queryRaw`SELECT 1`,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('DB_HEALTH_TIMEOUT')), 5000)
+        ),
+      ]);
       dbStatus = 'connected';
     } catch {
       dbStatus = 'unavailable';

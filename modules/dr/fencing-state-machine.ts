@@ -159,22 +159,25 @@ export class FencingStateMachine {
       infraErrors.push(`Vercel Fencing Failed: ${vercelRes.error}`);
     }
 
-    // 3. Terminate Active Database Sessions & Set Read-Only
+    // 3. Set Read-Only FIRST, THEN Terminate Active Database Sessions.
+    // CRITICAL ORDER: Setting default_transaction_read_only BEFORE pg_terminate_backend
+    // guarantees that any pooler/client reconnecting immediately inherits read-only mode.
     let terminatedSessions = 0;
     try {
-      terminatedSessions = await this.adapter.terminateActiveConnections(options.dbClient);
       const readOnlyRes = await this.adapter.setDatabaseReadOnly(options.dbClient);
       if (!readOnlyRes.success) {
         infraErrors.push(`Database Read-Only Failed: ${readOnlyRes.error || 'UNKNOWN_ERROR'}`);
       }
+      terminatedSessions = await this.adapter.terminateActiveConnections(options.dbClient);
     } catch (dbErr: any) {
       infraErrors.push(`Database Session Termination Failed: ${dbErr?.message}`);
     }
 
     // -------------------------------------------------------------
-    // Evaluation: If infrastructure fencing failed, DO NOT declare PRIMARY_FENCED
+    // Evaluation: If ANY infrastructure fencing tier failed, NEVER issue a FencingCertificate
+    // (forceOverride bypass removed — zero split-brain invariant)
     // -------------------------------------------------------------
-    if (infraErrors.length > 0 && !options.forceOverride) {
+    if (infraErrors.length > 0) {
       this.lastError = infraErrors.join('; ');
       logger.error({ infraErrors }, 'FENCING_FAILED: Infrastructure fencing could not be guaranteed');
       // Remain in FENCING_IN_PROGRESS with error. DO NOT promote standby!

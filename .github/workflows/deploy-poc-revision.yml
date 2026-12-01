@@ -126,11 +126,15 @@ jobs:
             --core-fraction 100 \
             --memory 1GB \
             --execution-timeout 60s \
-            --concurrency 1 \
+            --concurrency 8 \
             --service-account-id aje2i8edhq9t6vqpm18c \
             --environment NODE_ENV=production \
             --environment HOSTNAME=0.0.0.0 \
             --environment APP_GIT_COMMIT="${{ env.IMAGE_TAG }}" \
+            --environment APP_ROLE=standby \
+            --environment APP_REGION=ru \
+            --environment ORDER_NUMBER_PREFIX=RU- \
+            --environment STANDBY_WRITE_ENABLED=false \
             --environment JWT_EXPIRES_IN=7d \
             --environment TELEGRAM_ENABLE_GROUP_NOTIFICATIONS=false \
             --environment DATABASE_URL="$POC_DATABASE_URL" \
@@ -146,8 +150,8 @@ jobs:
           for i in {1..15}; do
             RESP=$(curl -sS -m 15 "${CONTAINER_URL}/api/health" || true)
             echo "Attempt $i: $RESP"
-            if echo "$RESP" | grep -q "${{ env.IMAGE_TAG }}"; then
-              echo "✅ Revision verified active with commit ${{ env.IMAGE_TAG }}!"
+            if echo "$RESP" | grep -q "${{ env.IMAGE_TAG }}" && echo "$RESP" | grep -q '"isFenced":true'; then
+              echo "✅ Revision verified active with commit ${{ env.IMAGE_TAG }} in safe STANDBY_READ_ONLY mode!"
               exit 0
             fi
             sleep 6

@@ -232,6 +232,14 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
       await dbClient.$executeRawUnsafe(
         `ALTER DATABASE "${dbName}" SET default_transaction_read_only = on;`
       );
+      // Defense-in-depth: also mark current_user read-only so any new session from this app role inherits it
+      try {
+        await dbClient.$executeRawUnsafe(
+          `ALTER ROLE current_user SET default_transaction_read_only = on;`
+        );
+      } catch (roleErr) {
+        logger.warn({ roleErr }, 'ALTER ROLE current_user read-only skipped (insufficient role privilege or managed pooler)');
+      }
       return {
         success: true,
         target: 'DATABASE',
@@ -303,11 +311,66 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
         };
       }
 
+      // CRITICAL VERCEL SEMANTICS:
+      // Updating env via /v10/projects/{id}/env does NOT affect already-running immutable deployments!
+      // If a deploy hook is configured, trigger a redeploy; regardless, we MUST actively verify
+      // that the live Primary deployment actually rejects mutating requests with HTTP 503 PRIMARY_FENCED.
+      const deployHookUrl = process.env.VERCEL_DEPLOY_HOOK_URL?.trim();
+      if (deployHookUrl) {
+        await fetch(deployHookUrl, { method: 'POST' }).catch((hookErr) => {
+          logger.warn({ hookErr }, 'Failed to trigger VERCEL_DEPLOY_HOOK_URL');
+        });
+      }
+
+      const primaryBaseUrl = process.env.PRIMARY_BASE_URL?.trim() ||
+        (process.env.PRIMARY_HEALTH_URL?.trim()
+          ? process.env.PRIMARY_HEALTH_URL.trim().replace(/\/api\/health\/?$/, '')
+          : '');
+
+      if (!primaryBaseUrl) {
+        return {
+          success: false,
+          target: 'VERCEL',
+          operation: 'revoke_traffic',
+          error: 'VERCEL_LIVE_VERIFICATION_UNCONFIGURED: PRIMARY_FENCED env updated, but PRIMARY_BASE_URL/PRIMARY_HEALTH_URL is not set to verify live deployment redeploy. Promotion blocked.',
+        };
+      }
+
+      const probeController = new AbortController();
+      const probeTimeout = setTimeout(() => probeController.abort(), 8000);
+      const probeRes = await fetch(`${primaryBaseUrl.replace(/\/+$/, '')}/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          'Next-Action': 'fencing-probe-noop',
+        },
+        body: '[]',
+        signal: probeController.signal,
+      });
+      clearTimeout(probeTimeout);
+
+      const probeBody = await probeRes.text().catch(() => '');
+      const hasFencedHeader = probeRes.headers.get('x-cluster-fenced')?.toLowerCase() === 'true';
+
+      if (probeRes.status !== 503 || !hasFencedHeader || !probeBody.includes('PRIMARY_FENCED')) {
+        return {
+          success: false,
+          target: 'VERCEL',
+          operation: 'revoke_traffic',
+          error: `VERCEL_LIVE_DEPLOYMENT_NOT_FENCED: Env PRIMARY_FENCED=true was saved, but running deployment still responded HTTP ${probeRes.status} (redeploy required before promotion).`,
+        };
+      }
+
       return {
         success: true,
         target: 'VERCEL',
         operation: 'revoke_traffic',
-        details: { projectId, envKey: 'PRIMARY_FENCED', value: 'true' },
+        details: {
+          projectId,
+          envKey: 'PRIMARY_FENCED',
+          value: 'true',
+          liveDeploymentVerified503: true,
+        },
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
