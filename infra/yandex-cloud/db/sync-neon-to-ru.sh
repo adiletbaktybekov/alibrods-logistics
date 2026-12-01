@@ -121,8 +121,50 @@ terminate_db_sessions() {
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (${dbs_sql}) AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
 }
 
-# Self-healing recovery: if a previous run crashed (e.g. SIGKILL) mid-rotation,
-# inspect actual DB existence and restore consistent (target, _prev) state BEFORE syncing.
+# Inspect active target DB health & confirmation marker (mandatory tables + dr_sync_heartbeat status).
+# Returns: OK | PENDING_POST_SWAP | NO_HEARTBEAT | NO_ROW | INCOMPLETE | QUERY_FAILED | <other status>
+target_hb_status() {
+  local missing_t
+  missing_t="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c "
+    SELECT COALESCE(string_agg(tbl, ','), '') FROM (
+      SELECT unnest(ARRAY['users', 'orders', 'client_profiles']) AS tbl
+    ) t WHERE to_regclass('public.' || tbl) IS NULL;
+  " 2>/dev/null || echo "QUERY_FAILED")"
+  if [ "${missing_t}" = "QUERY_FAILED" ]; then
+    echo "QUERY_FAILED"
+    return 0
+  fi
+  if [ -n "${missing_t}" ]; then
+    echo "INCOMPLETE"
+    return 0
+  fi
+
+  local has_hb
+  has_hb="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c \
+    "SELECT CASE WHEN to_regclass('public.dr_sync_heartbeat') IS NULL THEN 'NO' ELSE 'YES' END;" 2>/dev/null || echo "QUERY_FAILED")"
+  if [ "${has_hb}" = "QUERY_FAILED" ]; then
+    echo "QUERY_FAILED"
+    return 0
+  fi
+  if [ "${has_hb}" != "YES" ]; then
+    echo "NO_HEARTBEAT"
+    return 0
+  fi
+
+  local st
+  st="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c \
+    "SELECT COALESCE(NULLIF(status, ''), 'UNKNOWN') FROM dr_sync_heartbeat WHERE id = 1;" 2>/dev/null || echo "QUERY_FAILED")"
+  if [ -z "${st}" ]; then
+    echo "NO_ROW"
+  else
+    echo "${st}"
+  fi
+}
+
+# Self-healing recovery: if a previous run crashed (e.g. SIGKILL) mid-rotation or
+# between staging->target and heartbeat confirmation, inspect actual DB existence
+# AND the dr_sync_heartbeat confirmation marker, and restore consistent (target, _prev)
+# state BEFORE syncing. Never drops the only working copy or _prev_retiring before confirmation.
 recover_interrupted_rotation() {
   local has_t="false" has_p="false" has_r="false"
   if db_exists "${RU_TARGET_DB}"; then has_t="true"; fi
@@ -155,23 +197,31 @@ recover_interrupted_rotation() {
   fi
 
   if [ "${has_t}" = "true" ] && [ "${has_p}" = "true" ] && [ "${has_r}" = "true" ]; then
-    # Verify target has mandatory tables before retiring leftover _prev_retiring
-    local missing_t
-    missing_t="$(psql "${RU_TARGET_URL}" -t -A -c "
-      SELECT string_agg(tbl, ',') FROM (
-        SELECT unnest(ARRAY['users', 'orders', 'client_profiles']) AS tbl
-      ) t WHERE to_regclass('public.' || tbl) IS NULL;
-    " 2>/dev/null || echo "QUERY_FAILED")"
-    if [ -n "${missing_t}" ]; then
-      echo "RECOVERY: Active target '${RU_TARGET_DB}' appears incomplete (${missing_t}); rolling back from '${BACKUP_OLD_DB}' and '${RETIRING_PREV_DB}'..."
+    # A 3-slot swap was in progress: target is confirmed ONLY if mandatory tables exist
+    # AND dr_sync_heartbeat(id=1).status = 'OK'. Otherwise roll back BOTH target and _prev.
+    local hb_state
+    hb_state="$(target_hb_status)"
+    if [ "${hb_state}" != "OK" ]; then
+      echo "RECOVERY: Active target '${RU_TARGET_DB}' is NOT confirmed (status=${hb_state}); rolling back from '${BACKUP_OLD_DB}' and '${RETIRING_PREV_DB}'..."
       terminate_db_sessions "'${RU_TARGET_DB}','${BACKUP_OLD_DB}','${RETIRING_PREV_DB}'"
       psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RU_TARGET_DB}\";"
       psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"${BACKUP_OLD_DB}\" RENAME TO \"${RU_TARGET_DB}\";"
       psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"${RETIRING_PREV_DB}\" RENAME TO \"${BACKUP_OLD_DB}\";"
     else
-      echo "RECOVERY: Removing stale '${RETIRING_PREV_DB}' (both '${RU_TARGET_DB}' and '${BACKUP_OLD_DB}' verified present)."
+      echo "RECOVERY: Removing stale '${RETIRING_PREV_DB}' ('${RU_TARGET_DB}' confirmed status=OK and '${BACKUP_OLD_DB}' present)."
       terminate_db_sessions "'${RETIRING_PREV_DB}'"
       psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RETIRING_PREV_DB}\";"
+    fi
+  elif [ "${has_t}" = "true" ] && [ "${has_p}" = "true" ] && [ "${has_r}" = "false" ]; then
+    # Handles first-ever swap crash (no prior _prev, so no _prev_retiring) where target was swapped
+    # in from staging with PENDING_POST_SWAP and never confirmed by heartbeat.
+    local hb_state
+    hb_state="$(target_hb_status)"
+    if [ "${hb_state}" = "PENDING_POST_SWAP" ]; then
+      echo "RECOVERY: Active target '${RU_TARGET_DB}' has unconfirmed status=PENDING_POST_SWAP; rolling back from '${BACKUP_OLD_DB}'..."
+      terminate_db_sessions "'${RU_TARGET_DB}','${BACKUP_OLD_DB}'"
+      psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RU_TARGET_DB}\";"
+      psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"${BACKUP_OLD_DB}\" RENAME TO \"${RU_TARGET_DB}\";"
     fi
   fi
 }
@@ -338,6 +388,34 @@ if [ "${STAGING_COUNTS}" != "${SNAPSHOT_COUNTS}" ]; then
 fi
 echo "Row count match verified in staging: users=${STAGING_USERS_CNT}, orders=${STAGING_ORDERS_CNT}."
 
+# 7b. Mark staging as PENDING_POST_SWAP BEFORE swap so that any crash between
+#     staging->target and heartbeat confirmation is unambiguously distinguishable
+#     from a confirmed working database.
+SYNC_RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+psql "${RU_STAGING_URL}" -v ON_ERROR_STOP=1 <<SQL >/dev/null
+CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (
+  id INT PRIMARY KEY DEFAULT 1,
+  last_sync_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  orders_count INT DEFAULT 0,
+  users_count INT DEFAULT 0,
+  lag_seconds INT DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING_POST_SWAP',
+  last_error TEXT,
+  sync_run_id TEXT
+);
+ALTER TABLE dr_sync_heartbeat ADD COLUMN IF NOT EXISTS sync_run_id TEXT;
+INSERT INTO dr_sync_heartbeat (id, last_sync_at, orders_count, users_count, lag_seconds, status, last_error, sync_run_id)
+VALUES (1, NOW(), ${STAGING_ORDERS_CNT}, ${STAGING_USERS_CNT}, 0, 'PENDING_POST_SWAP', NULL, '${SYNC_RUN_ID}')
+ON CONFLICT (id) DO UPDATE SET
+  last_sync_at = EXCLUDED.last_sync_at,
+  orders_count = EXCLUDED.orders_count,
+  users_count = EXCLUDED.users_count,
+  lag_seconds = 0,
+  status = 'PENDING_POST_SWAP',
+  last_error = NULL,
+  sync_run_id = EXCLUDED.sync_run_id;
+SQL
+
 # 8. Crash-safe, set -e-protected 3-slot swap:
 #    Checks actual DB state before every drop/rename and NEVER deletes the only working copy.
 rollback_swap() {
@@ -416,6 +494,11 @@ if ! psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
 fi
 MOVED_STAGING_TO_TARGET="true"
 
+if [ "${SYNC_TEST_CRASH_AFTER_SWAP:-false}" = "true" ]; then
+  echo "TEST: Simulating abrupt crash immediately after staging -> target (before post-swap verification)."
+  exit 90
+fi
+
 # 9. Post-swap verification & heartbeat update — ANY error triggers full rollback!
 verify_and_update_heartbeat() {
   if [ "${SYNC_TEST_FAIL_POST_SWAP:-false}" = "true" ]; then
@@ -445,6 +528,11 @@ verify_and_update_heartbeat() {
     return 1
   fi
 
+  if [ "${SYNC_TEST_CRASH_BEFORE_HEARTBEAT:-false}" = "true" ]; then
+    echo "TEST: Simulating abrupt crash after post-swap verification (before heartbeat update)."
+    exit 91
+  fi
+
   if [ "${SYNC_TEST_FAIL_HEARTBEAT:-false}" = "true" ]; then
     echo "ERROR: Simulated dr_sync_heartbeat update failure (SYNC_TEST_FAIL_HEARTBEAT=true)."
     return 1
@@ -462,17 +550,20 @@ CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (
   users_count INT DEFAULT 0,
   lag_seconds INT DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'OK',
-  last_error TEXT
+  last_error TEXT,
+  sync_run_id TEXT
 );
-INSERT INTO dr_sync_heartbeat (id, last_sync_at, orders_count, users_count, lag_seconds, status, last_error)
-VALUES (1, NOW(), ${STAGING_ORDERS_CNT}, ${STAGING_USERS_CNT}, ${duration}, 'OK', NULL)
+ALTER TABLE dr_sync_heartbeat ADD COLUMN IF NOT EXISTS sync_run_id TEXT;
+INSERT INTO dr_sync_heartbeat (id, last_sync_at, orders_count, users_count, lag_seconds, status, last_error, sync_run_id)
+VALUES (1, NOW(), ${STAGING_ORDERS_CNT}, ${STAGING_USERS_CNT}, ${duration}, 'OK', NULL, '${SYNC_RUN_ID}')
 ON CONFLICT (id) DO UPDATE SET
   last_sync_at = EXCLUDED.last_sync_at,
   orders_count = EXCLUDED.orders_count,
   users_count = EXCLUDED.users_count,
   lag_seconds = EXCLUDED.lag_seconds,
   status = 'OK',
-  last_error = NULL;
+  last_error = NULL,
+  sync_run_id = EXCLUDED.sync_run_id;
 SQL
   return 0
 }
@@ -483,8 +574,12 @@ if ! verify_and_update_heartbeat; then
   exit 5
 fi
 
-# 10. ONLY NOW (after target + heartbeat verified) drop the retiring older backup
-if [ "${ROTATED_PREV_TO_RETIRING}" = "true" ] && db_exists "${RETIRING_PREV_DB}" && db_exists "${RU_TARGET_DB}" && db_exists "${BACKUP_OLD_DB}"; then
+# 10. ONLY NOW (after target + heartbeat confirmed status=OK) drop the retiring older backup
+if [ "${ROTATED_PREV_TO_RETIRING}" = "true" ] \
+  && db_exists "${RETIRING_PREV_DB}" \
+  && db_exists "${RU_TARGET_DB}" \
+  && db_exists "${BACKUP_OLD_DB}" \
+  && [ "$(target_hb_status)" = "OK" ]; then
   terminate_db_sessions "'${RETIRING_PREV_DB}'"
   psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RETIRING_PREV_DB}\";"
 fi
