@@ -3,7 +3,6 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { logoutAction } from '@/app/actions/auth';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { AliBrosLogo } from '@/components/ui/logo';
@@ -74,7 +73,7 @@ export function ClientHeader({ user, client }: ClientHeaderProps) {
             </div>
           </div>
 
-          <form action={logoutAction}>
+          <form method="POST" action="/api/auth/logout">
             <Button variant="outline" size="sm" type="submit" className="text-xs">
               Выйти
             </Button>
@@ -120,7 +119,7 @@ export function ClientHeader({ user, client }: ClientHeaderProps) {
               {link.label}
             </Link>
           ))}
-          <form action={logoutAction} className="pt-2">
+          <form method="POST" action="/api/auth/logout" className="pt-2">
             <Button variant="outline" size="sm" type="submit" className="w-full justify-center">
               Выйти из аккаунта
             </Button>

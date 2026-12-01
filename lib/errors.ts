@@ -61,6 +61,14 @@ export class PrimaryFencedError extends AppError {
   }
 }
 
+export class DatabaseUnavailableError extends AppError {
+  constructor(
+    message = 'База данных временно недоступна. Повторите попытку через несколько секунд.'
+  ) {
+    super(message, 503, 'DATABASE_UNAVAILABLE');
+  }
+}
+
 /**
  * Checks whether an error is a Next.js navigation redirect or notFound signal.
  */

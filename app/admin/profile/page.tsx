@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { redirect } from 'next/navigation';
 import { requireStaffUser, getStaffProfileAction, getManagerTelegramInfoAction } from '@/app/actions/admin';
-import { logoutAction } from '@/app/actions/auth';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -178,7 +177,7 @@ export default async function AdminProfilePage() {
               Сброс сессионного JWT токена и перенаправление на страницу входа
             </span>
           </div>
-          <form action={logoutAction}>
+          <form method="POST" action="/api/auth/logout">
             <Button
               type="submit"
               variant="danger"

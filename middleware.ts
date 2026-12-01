@@ -10,6 +10,17 @@ import { isEdgeClusterFenced, getEdgeClusterState } from './modules/dr/fencing-e
  * 2. Mutating requests (POST, PUT, PATCH, DELETE, Next-Action):
  *    If Primary is fenced or Maintenance Mode is active, immediately blocks with HTTP 503 PRIMARY_FENCED.
  */
+/**
+ * Exact set of dedicated read-only-safe authentication endpoints permitted while fenced.
+ * - POST /api/auth/login: AuthService.login skips all DB writes when isFenced() === true.
+ * - POST /api/auth/logout: Clears auth cookie only; zero DB access.
+ * Strictly rejected if `Next-Action` header is present (no Server Actions allowed).
+ */
+const FENCED_SAFE_AUTH_PATHS = new Set<string>([
+  '/api/auth/login',
+  '/api/auth/logout',
+]);
+
 export function middleware(request: NextRequest) {
   const isFenced = isEdgeClusterFenced();
 
@@ -19,7 +30,12 @@ export function middleware(request: NextRequest) {
     const hasNextActionHeader = request.headers.has('next-action');
     const state = getEdgeClusterState();
 
-    if (isMutatingMethod || hasNextActionHeader) {
+    const isAllowedReadOnlyAuthPost =
+      method === 'POST' &&
+      !hasNextActionHeader &&
+      FENCED_SAFE_AUTH_PATHS.has(request.nextUrl.pathname);
+
+    if ((isMutatingMethod || hasNextActionHeader) && !isAllowedReadOnlyAuthPost) {
       return NextResponse.json(
         {
           error: 'PRIMARY_FENCED',

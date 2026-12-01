@@ -8,6 +8,8 @@ import { verifyAuthToken } from '@/lib/security/jwt';
 import { AuthenticatedUser } from '@/types/rbac';
 import { prisma } from '@/database/prisma';
 import { assertNotFenced } from '@/server/guards';
+import { isTransientConnectionError, withReadRetry } from '@/database/prisma-retry';
+import { DatabaseUnavailableError } from '@/lib/errors';
 
 const COOKIE_NAME = 'alibros_token';
 
@@ -22,17 +24,23 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
   }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: {
-        id: true,
-        role: true,
-        email: true,
-        phone: true,
-        isActive: true,
-        tokenVersion: true,
-      },
-    });
+    // Bounded retry for Neon serverless cold-start wakeups (~300ms + 600ms + 1200ms = ~2.1s max)
+    const user = await withReadRetry(
+      'findUnique',
+      () =>
+        prisma.user.findUnique({
+          where: { id: payload.sub },
+          select: {
+            id: true,
+            role: true,
+            email: true,
+            phone: true,
+            isActive: true,
+            tokenVersion: true,
+          },
+        }),
+      { maxRetries: 3, baseDelayMs: 300, maxDelayMs: 1200 }
+    );
 
     if (!user || !user.isActive || user.tokenVersion !== payload.tokenVersion) {
       return null;
@@ -44,7 +52,14 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
       email: user.email,
       phone: user.phone,
     };
-  } catch {
+  } catch (err: unknown) {
+    // Distinguish temporary DB unavailability from an invalid/expired session:
+    // NEVER delete the valid cookie or pretend the user logged out on transient DB failure.
+    if (isTransientConnectionError(err)) {
+      throw new DatabaseUnavailableError(
+        'База данных временно недоступна (пробуждение или обрыв соединения). Повторите попытку через несколько секунд.'
+      );
+    }
     return null;
   }
 }

@@ -3,7 +3,6 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { logoutAction } from '@/app/actions/auth';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -205,7 +204,7 @@ export function AdminSidebar({ user }: AdminSidebarProps) {
           >
             ← Кабинет клиента
           </Link>
-          <form action={logoutAction}>
+          <form method="POST" action="/api/auth/logout">
             <Button
               type="submit"
               variant="ghost"

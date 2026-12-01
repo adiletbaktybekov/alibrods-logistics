@@ -1,6 +1,6 @@
 /**
  * Safe bounded retry helper for transient PostgreSQL/Neon connection drops
- * (e.g. P1017 "Server has closed the connection" on serverless idle wakeups).
+ * (e.g. P1017 "Server has closed the connection" or P1001/P1002 cold-start wakeups).
  *
  * CRITICAL INVARIANT:
  * - Retries ONLY strictly read-only operations.
@@ -19,13 +19,17 @@ export const READ_ONLY_PRISMA_OPERATIONS = new Set<string>([
   'groupBy',
 ]);
 
-const TRANSIENT_PRISMA_CODES = new Set<string>(['P1017', 'P1001']);
+const TRANSIENT_PRISMA_CODES = new Set<string>(['P1017', 'P1001', 'P1002', 'P1008']);
 
 const TRANSIENT_MESSAGE_PATTERNS = [
   'server has closed the connection',
   'connection terminated unexpectedly',
   'connection closed',
+  "can't reach database server",
+  'timed out',
   'econnreset',
+  'etimedout',
+  'econnrefused',
 ];
 
 export function isTransientConnectionError(err: unknown): boolean {
@@ -49,10 +53,11 @@ export function isReadOnlyPrismaOperation(operation: string): boolean {
 export async function withReadRetry<T>(
   operationName: string,
   fn: () => Promise<T>,
-  options: { maxRetries?: number; baseDelayMs?: number } = {}
+  options: { maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number } = {}
 ): Promise<T> {
   const maxRetries = options.maxRetries ?? 2;
   const baseDelayMs = options.baseDelayMs ?? 150;
+  const maxDelayMs = options.maxDelayMs ?? 1500;
 
   if (!isReadOnlyPrismaOperation(operationName)) {
     return fn();
@@ -68,7 +73,7 @@ export async function withReadRetry<T>(
         throw err;
       }
       attempt++;
-      const delayMs = baseDelayMs * attempt;
+      const delayMs = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }

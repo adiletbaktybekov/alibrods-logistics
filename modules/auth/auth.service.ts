@@ -1,4 +1,5 @@
 import { prisma } from '@/database/prisma';
+import { withReadRetry } from '@/database/prisma-retry';
 import { hashPassword, verifyPassword, validateClientPassword } from '@/lib/security/password';
 import { signAuthToken } from '@/lib/security/jwt';
 import { UnauthorizedError, ConflictError, ValidationError } from '@/lib/errors';
@@ -14,15 +15,20 @@ export class AuthService {
     const rawLogin = dto.login.trim();
     const normalizedPhone = normalizePhoneNumber(rawLogin);
 
-    const user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          ...(normalizedPhone ? [{ phone: normalizedPhone }] : []),
-          { phone: rawLogin },
-          { email: rawLogin.toLowerCase() },
-        ],
-      },
-    });
+    const user = await withReadRetry(
+      'findFirst',
+      () =>
+        prisma.user.findFirst({
+          where: {
+            OR: [
+              ...(normalizedPhone ? [{ phone: normalizedPhone }] : []),
+              { phone: rawLogin },
+              { email: rawLogin.toLowerCase() },
+            ],
+          },
+        }),
+      { maxRetries: 3, baseDelayMs: 300, maxDelayMs: 1200 }
+    );
 
     if (!user || !user.passwordHash) {
       throw new UnauthorizedError('Неверный номер Telegram или пароль');

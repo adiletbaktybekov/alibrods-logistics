@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { redirect } from 'next/navigation';
-import { getCurrentClientProfile, logoutAction } from '@/app/actions/auth';
+import { getCurrentClientProfile } from '@/app/actions/auth';
 import { MiniAppHeader } from '@/components/miniapp/miniapp-header';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -111,7 +111,7 @@ export default async function MiniAppProfilePage() {
 
         {/* Logout */}
         <div className="pt-2">
-          <form action={logoutAction}>
+          <form method="POST" action="/api/auth/logout">
             <Button
               type="submit"
               variant="outline"

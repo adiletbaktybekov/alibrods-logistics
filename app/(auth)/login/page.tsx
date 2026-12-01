@@ -2,16 +2,49 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useActionState } from 'react';
-import { loginAction } from '@/app/actions/auth';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
-
 import { PhoneInput } from '@/components/ui/phone-input';
 
 export default function LoginPage() {
-  const [state, formAction, isPending] = useActionState(loginAction, null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [isPending, setIsPending] = React.useState(false);
+
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setIsPending(true);
+
+    try {
+      const formData = new FormData(e.currentTarget);
+      const login = formData.get('login')?.toString() || '';
+      const password = formData.get('password')?.toString() || '';
+
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login, password }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        redirectPath?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        setError(data.error || 'Ошибка авторизации');
+        setIsPending(false);
+        return;
+      }
+
+      window.location.assign(data.redirectPath || '/dashboard');
+    } catch {
+      setError('Не удалось подключиться к серверу. Попробуйте ещё раз.');
+      setIsPending(false);
+    }
+  }
 
   return (
     <div>
@@ -22,13 +55,13 @@ export default function LoginPage() {
         </p>
       </div>
 
-      {state?.error && (
+      {error && (
         <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
-          {state.error}
+          {error}
         </div>
       )}
 
-      <form action={formAction} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <PhoneInput
             id="login"
