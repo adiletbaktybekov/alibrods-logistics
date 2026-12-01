@@ -66,11 +66,15 @@ export async function getAdminOrdersAction(params: GetAdminOrdersParams = {}) {
       where.status = params.status;
     }
 
+    const andConditions: Record<string, unknown>[] = [];
+
     if (params.warehouseId) {
-      where.OR = [
-        { warehouseId: params.warehouseId },
-        { destinations: { some: { warehouseId: params.warehouseId } } },
-      ];
+      andConditions.push({
+        OR: [
+          { warehouseId: params.warehouseId },
+          { destinations: { some: { warehouseId: params.warehouseId } } },
+        ],
+      });
     }
 
     if (params.date) {
@@ -85,13 +89,30 @@ export async function getAdminOrdersAction(params: GetAdminOrdersParams = {}) {
       };
     }
 
-    if (params.search) {
-      where.OR = [
-        { orderNumber: { contains: params.search, mode: 'insensitive' } },
-        { client: { companyName: { contains: params.search, mode: 'insensitive' } } },
-        { client: { contactPerson: { contains: params.search, mode: 'insensitive' } } },
-        { client: { contactPhone: { contains: params.search, mode: 'insensitive' } } },
+    if (params.search && params.search.trim() !== '') {
+      const q = params.search.trim();
+      const digitsOnly = q.replace(/\D/g, '');
+      const phoneVariants = new Set<string>([q]);
+      if (digitsOnly.length >= 4) {
+        phoneVariants.add(digitsOnly);
+        phoneVariants.add(`+${digitsOnly}`);
+        if (digitsOnly.length === 11 && digitsOnly.startsWith('8')) {
+          phoneVariants.add(`+7${digitsOnly.slice(1)}`);
+        }
+      }
+      const searchOr: Record<string, unknown>[] = [
+        { orderNumber: { contains: q, mode: 'insensitive' } },
+        { client: { companyName: { contains: q, mode: 'insensitive' } } },
+        { client: { contactPerson: { contains: q, mode: 'insensitive' } } },
       ];
+      for (const variant of phoneVariants) {
+        searchOr.push({ client: { contactPhone: { contains: variant, mode: 'insensitive' } } });
+      }
+      andConditions.push({ OR: searchOr });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     const [items, total] = await Promise.all([

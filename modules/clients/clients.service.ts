@@ -1,4 +1,5 @@
 import { prisma } from '@/database/prisma';
+import { logger } from '@/lib/logger';
 import { NotFoundError, ConflictError, ForbiddenError } from '@/lib/errors';
 import { Prisma, UserRole, OrderStatus, AuditAction } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
@@ -85,15 +86,31 @@ export class ClientsService {
 
       if (params.search && params.search.trim() !== '') {
         const query = params.search.trim();
+        const digitsOnly = query.replace(/\D/g, '');
+        const phoneVariants = new Set<string>([query]);
+        if (digitsOnly.length >= 4) {
+          phoneVariants.add(digitsOnly);
+          phoneVariants.add(`+${digitsOnly}`);
+          if (digitsOnly.length === 11 && digitsOnly.startsWith('8')) {
+            phoneVariants.add(`+7${digitsOnly.slice(1)}`);
+          }
+        }
+        const phoneOrClauses: Prisma.ClientProfileWhereInput[] = [];
+        for (const variant of phoneVariants) {
+          phoneOrClauses.push(
+            { contactPhone: { contains: variant, mode: 'insensitive' } },
+            { user: { phone: { contains: variant, mode: 'insensitive' } } }
+          );
+        }
+
         where.OR = [
           { companyName: { contains: query, mode: 'insensitive' } },
           { legalName: { contains: query, mode: 'insensitive' } },
           { inn: { contains: query, mode: 'insensitive' } },
           { contactPerson: { contains: query, mode: 'insensitive' } },
-          { contactPhone: { contains: query, mode: 'insensitive' } },
           { contactEmail: { contains: query, mode: 'insensitive' } },
-          { user: { phone: { contains: query, mode: 'insensitive' } } },
           { user: { email: { contains: query, mode: 'insensitive' } } },
+          ...phoneOrClauses,
         ];
       }
 
@@ -138,7 +155,8 @@ export class ClientsService {
         pageSize,
         totalPages,
       };
-    } catch {
+    } catch (err) {
+      logger.error({ err, params }, 'ClientsService.listWithPagination failed');
       return { items: [], total: 0, page, pageSize, totalPages: 1 };
     }
   }

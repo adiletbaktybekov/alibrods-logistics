@@ -7,6 +7,7 @@ export default (phase) => {
   const unoptimizedImages = process.env.NEXT_IMAGE_UNOPTIMIZED === 'true';
   const defaultActionOrigins = [
     'alibros.ru',
+    'www.alibros.ru',
     'logistics.alibros.ru',
     'bbau3hrfpjkbl4hngp6d.containers.yandexcloud.net',
     'ru.alibros.ru',

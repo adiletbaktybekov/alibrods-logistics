@@ -166,11 +166,12 @@ export class OrdersService {
     let attempts = 0;
     const maxAttempts = 3;
     let createdOrder: any = null;
+    let isIdempotentReplay = false;
 
     while (attempts < maxAttempts) {
       attempts++;
       try {
-        const { result } = await IdempotencyService.runWithIdempotency(
+        const { result, fromCache } = await IdempotencyService.runWithIdempotency(
           {
             key: dto.idempotencyKey,
             userId: user.id,
@@ -244,6 +245,7 @@ export class OrdersService {
         );
 
         createdOrder = result;
+        isIdempotentReplay = fromCache;
         break;
       } catch (err: any) {
         if (
@@ -267,6 +269,11 @@ export class OrdersService {
     }
 
     const result = createdOrder;
+
+    // Skip duplicate audit logs & notifications on idempotent cache replay
+    if (isIdempotentReplay) {
+      return result;
+    }
 
     // Audit log & notifications execute safely after atomic transaction COMMIT
     await AuditService.log({
@@ -762,15 +769,12 @@ export class OrdersService {
 
     const result = await prisma.$transaction(async (tx) => {
       // Concurrency control: Acquire exclusive row lock on the target order in PostgreSQL
-      // to serialize concurrent assignDriver calls and prevent race conditions
-      if (process.env.DATABASE_URL) {
-        try {
-          await tx.$queryRaw`
-            SELECT id, status FROM "orders" WHERE id = ${orderId} FOR UPDATE
-          `;
-        } catch {
-          // If running under mock or SQLite test environment, proceed gracefully
-        }
+      // to serialize concurrent assignDriver calls and prevent race conditions.
+      // Never swallow real PG errors inside an interactive tx (would poison tx into 25P02).
+      if (process.env.DATABASE_URL && typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT id, status FROM "orders" WHERE id = ${orderId} FOR UPDATE
+        `;
       }
 
       const order = await tx.order.findUnique({
@@ -1492,14 +1496,10 @@ export class OrdersService {
     const trimmedComment = options?.comment?.trim() || '';
 
     const txResult = await prisma.$transaction(async (tx) => {
-      if (process.env.DATABASE_URL) {
-        try {
-          await tx.$queryRaw`
-            SELECT id, status FROM "orders" WHERE id = ${orderId} FOR UPDATE
-          `;
-        } catch {
-          // Proceed gracefully under mocked or non-PG test environments
-        }
+      if (process.env.DATABASE_URL && typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT id, status FROM "orders" WHERE id = ${orderId} FOR UPDATE
+        `;
       }
 
       const order = await tx.order.findUnique({

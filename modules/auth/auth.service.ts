@@ -97,28 +97,37 @@ export class AuthService {
 
     const passwordHash = await hashPassword(dto.password);
 
-    const user = await prisma.user.create({
-      data: {
-        email: dto.email ? dto.email.toLowerCase() : null,
-        phone: normalizedPhone,
-        passwordHash,
-        role: UserRole.CLIENT,
-        isActive: true,
-        clientProfile: {
-          create: {
-            companyName: dto.companyName,
-            contactPerson: dto.contactPerson,
-            contactPhone: normalizedPhone,
-            contactEmail: dto.email || null,
-            inn: dto.inn || null,
-            warehouseAddress: dto.warehouseAddress,
+    let user;
+    try {
+      user = await prisma.user.create({
+        data: {
+          email: dto.email ? dto.email.toLowerCase() : null,
+          phone: normalizedPhone,
+          passwordHash,
+          role: UserRole.CLIENT,
+          isActive: true,
+          clientProfile: {
+            create: {
+              companyName: dto.companyName,
+              contactPerson: dto.contactPerson,
+              contactPhone: normalizedPhone,
+              contactEmail: dto.email || null,
+              inn: dto.inn || null,
+              warehouseAddress: dto.warehouseAddress,
+            },
           },
         },
-      },
-      include: {
-        clientProfile: true,
-      },
-    });
+        include: {
+          clientProfile: true,
+        },
+      });
+    } catch (err: unknown) {
+      const prismaCode = (err as { code?: string })?.code;
+      if (prismaCode === 'P2002') {
+        throw new ConflictError('Пользователь с таким номером Telegram или email уже зарегистрирован');
+      }
+      throw err;
+    }
 
     const token = await signAuthToken({
       userId: user.id,
