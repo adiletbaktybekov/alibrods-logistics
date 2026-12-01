@@ -45,6 +45,22 @@ if [ -n "${EXISTING_VM}" ]; then
   exit 0
 fi
 
+echo "=== Rendering temporary cloud-init user-data with operator SSH key ==="
+RENDERED_CLOUD_INIT="$(mktemp /tmp/alibros-cloud-init.XXXXXX.yaml)"
+chmod 600 "${RENDERED_CLOUD_INIT}"
+trap 'rm -f "${RENDERED_CLOUD_INIT}"' EXIT
+
+cat "${SCRIPT_DIR}/cloud-init-pg16.yaml" > "${RENDERED_CLOUD_INIT}"
+{
+  printf '\nusers:\n'
+  printf '  - name: ubuntu\n'
+  printf '    groups: sudo\n'
+  printf '    shell: /bin/bash\n'
+  printf '    sudo: "ALL=(ALL) NOPASSWD:ALL"\n'
+  printf '    ssh_authorized_keys:\n'
+  printf '      - "%s"\n' "${KEY_CONTENT}"
+} >> "${RENDERED_CLOUD_INIT}"
+
 echo "=== Provisioning Yandex Compute VM '${VM_NAME}' (2 vCPU 20%, 2 GB RAM, 20 GB HDD, 1 IPv4) ==="
 yc compute instance create \
   --folder-id "${FOLDER_ID}" \
@@ -56,8 +72,7 @@ yc compute instance create \
   --memory 2GB \
   --create-boot-disk image-folder-id=standard-images,image-family=ubuntu-2404-lts,size=20GB,type=network-hdd \
   --network-interface "subnet-name=${SUBNET_NAME},nat-ip-version=ipv4" \
-  --metadata-from-file "user-data=${SCRIPT_DIR}/cloud-init-pg16.yaml" \
-  --ssh-key "${SSH_PUB_KEY}"
+  --metadata-from-file "user-data=${RENDERED_CLOUD_INIT}"
 
 echo "VM '${VM_NAME}' created. Next steps:"
 echo "  1. SSH into VM, create strong roles 'alibros_ru_app' (read-only in standby) and 'alibros_sync', configure /etc/pgbouncer/userlist.txt, then enable pgbouncer."
