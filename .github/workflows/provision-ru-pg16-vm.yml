@@ -1,0 +1,84 @@
+name: Provision Independent RU PG16 Standby VM (Manual Approval Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_budget_under_2000_rub:
+        description: 'Type APPROVE_1519_RUB_MONTH to confirm creating paid YC Compute VM (2 vCPU 20%, 2GB RAM, 20GB HDD)'
+        required: true
+        type: string
+      ssh_public_key:
+        description: 'Operator SSH public key (e.g. ssh-ed25519 AAAA... user@host)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  provision-ru-pg16:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify explicit budget approval and SSH public key format
+        env:
+          BUDGET_CONFIRM: ${{ inputs.confirm_budget_under_2000_rub }}
+          SSH_PUBLIC_KEY: ${{ inputs.ssh_public_key }}
+        run: |
+          if [ "$BUDGET_CONFIRM" != "APPROVE_1519_RUB_MONTH" ]; then
+            echo "::error::Budget approval string mismatch. Aborting without creating any resources."
+            exit 1
+          fi
+          if ! printf '%s' "$SSH_PUBLIC_KEY" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( [A-Za-z0-9._@+-]+)?$'; then
+            echo "::error::Invalid SSH public key format. Expected single-line ssh-ed25519/ssh-rsa/ecdsa-sha2-nistp256 key."
+            exit 1
+          fi
+          echo "Budget approval and SSH public key format verified."
+
+      - name: Checkout DR scripts from fix/dr-multi-tier-fencing
+        uses: actions/checkout@v4
+        with:
+          ref: fix/dr-multi-tier-fencing
+
+      - name: Install and configure Yandex Cloud CLI
+        env:
+          YC_KEY: ${{ secrets.YC_SERVICE_ACCOUNT_KEY }}
+        run: |
+          if [ -z "$YC_KEY" ]; then
+            echo "::error::GitHub secret YC_SERVICE_ACCOUNT_KEY is missing or empty."
+            exit 1
+          fi
+          echo "::add-mask::$YC_KEY"
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash -s -- -a
+          echo "${HOME}/yandex-cloud/bin" >> "$GITHUB_PATH"
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+
+          SA_FILE="$(mktemp /tmp/sa-key.XXXXXX.json)"
+          chmod 600 "$SA_FILE"
+          printf '%s' "$YC_KEY" > "$SA_FILE"
+          yc config set service-account-key "$SA_FILE"
+          yc config set folder-id b1gao6uj4t901fd35nlp
+          echo "SA_FILE=${SA_FILE}" >> "$GITHUB_ENV"
+
+          # Verify Compute Cloud permissions before provisioning
+          yc compute instance list --folder-id b1gao6uj4t901fd35nlp --format json >/dev/null
+          echo "Yandex Cloud CLI authenticated and Compute API access verified."
+
+      - name: Provision alibros-ru-pg16-standby VM (<= 2000 RUB/month)
+        env:
+          SSH_PUBLIC_KEY: ${{ inputs.ssh_public_key }}
+        run: |
+          export PATH="${HOME}/yandex-cloud/bin:${PATH}"
+          KEY_FILE="$(mktemp /tmp/operator_key.XXXXXX.pub)"
+          trap 'rm -f "$KEY_FILE" "${SA_FILE:-}"' EXIT
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$SSH_PUBLIC_KEY" > "$KEY_FILE"
+
+          EXISTING="$(yc compute instance list --folder-id b1gao6uj4t901fd35nlp --format json \
+            | node -e "const a=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(a.some(i=>i.name==='alibros-ru-pg16-standby')?'yes':'no');")"
+          if [ "$EXISTING" = "yes" ]; then
+            echo "VM 'alibros-ru-pg16-standby' already exists. Skipping creation to prevent duplicate resources."
+            exit 0
+          fi
+
+          SSH_PUB_KEY="$KEY_FILE" ./infra/yandex-cloud/db/provision-ru-pg16-vm.sh
