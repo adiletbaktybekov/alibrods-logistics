@@ -188,10 +188,13 @@ describe('DR Stage 3.1 — Read-Only Safe Auth, Cold-Start Resilience & Strict F
     expect(middleware(mwLogout).status).toBe(200);
 
     const { POST: logoutPOST } = await import('@/app/api/auth/logout/route');
+    // Simulate internal container HOSTNAME=0.0.0.0:8080 behind Yandex API Gateway
     const logoutRes = await logoutPOST(
-      new NextRequest('https://ru.alibros.ru/api/auth/logout', { method: 'POST' })
+      new NextRequest('https://0.0.0.0:8080/api/auth/logout', { method: 'POST' })
     );
     expect(logoutRes.status).toBe(303);
+    expect(logoutRes.headers.get('location')).toBe('/login');
+    expect(logoutRes.headers.get('location')).not.toContain('0.0.0.0');
     expect(mockCookiesDelete).toHaveBeenCalledWith('alibros_token');
     expect(mockCookieMap.has('alibros_token')).toBe(false);
     expect(mockUserUpdate).not.toHaveBeenCalled();
