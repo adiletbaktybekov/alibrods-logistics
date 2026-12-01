@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# AliBros Logistics — Provision Independent RU Standby PostgreSQL 16 VM
+# ==============================================================================
+# Estimated Monthly Cost (Yandex Cloud, Intel Ice Lake, ru-central1-a):
+#   - 2 vCPU (20% core fraction) + 2 GB RAM : ~1 224 RUB/month
+#   - 20 GB network-hdd                     : ~95 RUB/month
+#   - 1 public IPv4 (optional if VPC-only)  : ~190 RUB/month
+#   - Object Storage daily backups (~2 GB)  : ~10 RUB/month
+#   TOTAL                                   : ~1 519 RUB/month (<= 2 000 RUB/month)
+#
+# SAFETY: Run ONLY after explicit budget approval by the owner.
+# ==============================================================================
+set -euo pipefail
+
+FOLDER_ID="${YC_FOLDER_ID:-b1gao6uj4t901fd35nlp}"
+ZONE="${YC_ZONE:-ru-central1-a}"
+VM_NAME="${YC_PG_VM_NAME:-alibros-ru-pg16-standby}"
+SUBNET_NAME="${YC_SUBNET_NAME:-default-ru-central1-a}"
+SSH_PUB_KEY="${SSH_PUB_KEY:-$HOME/.ssh/id_ed25519.pub}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if ! command -v yc >/dev/null 2>&1; then
+  echo "ERROR: yc CLI is not installed."
+  exit 1
+fi
+
+if [ ! -f "${SSH_PUB_KEY}" ]; then
+  echo "ERROR: SSH public key not found at ${SSH_PUB_KEY}. Set SSH_PUB_KEY=/path/to/key.pub"
+  exit 1
+fi
+
+echo "=== Provisioning Yandex Compute VM '${VM_NAME}' (2 vCPU 20%, 2 GB RAM, 20 GB HDD) ==="
+yc compute instance create \
+  --folder-id "${FOLDER_ID}" \
+  --name "${VM_NAME}" \
+  --zone "${ZONE}" \
+  --platform standard-v3 \
+  --cores 2 \
+  --core-fraction 20 \
+  --memory 2GB \
+  --create-boot-disk image-folder-id=standard-images,image-family=ubuntu-2404-lts,size=20GB,type=network-hdd \
+  --network-interface "subnet-name=${SUBNET_NAME},nat-ip-version=ipv4" \
+  --metadata-from-file "user-data=${SCRIPT_DIR}/cloud-init-pg16.yaml" \
+  --ssh-key "${SSH_PUB_KEY}"
+
+echo "VM '${VM_NAME}' created. Next steps:"
+echo "  1. Create strong independent roles 'alibros_ru_app' (read-only by default in standby) and 'alibros_sync' on the VM."
+echo "  2. Restrict YC Security Group port 5432/6432 strictly to VPC / operator CIDR."
+echo "  3. Configure systemd timer for infra/yandex-cloud/db/sync-neon-to-ru.sh (every 10 min) and backup-ru-pg16.sh (daily)."

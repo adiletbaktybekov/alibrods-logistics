@@ -46,6 +46,7 @@ export interface IFileStorageProvider {
   checkObjectExists(key: string): Promise<boolean>;
   deleteFile(key: string): Promise<DeleteFileResult>;
   getSignedDownloadUrl(key: string, expiresInSeconds?: number): Promise<string | null>;
+  getSignedUploadUrl(key: string, mimeType: string, expiresInSeconds?: number): Promise<string | null>;
   getFileBuffer(key: string): Promise<{ buffer: Buffer; mimeType: string } | null>;
 }
 
@@ -195,6 +196,8 @@ export class S3StorageProvider implements IFileStorageProvider {
   }
 
   public async deleteFile(key: string): Promise<DeleteFileResult> {
+    FencingService.assertNotFenced('File Storage Delete');
+
     if (!this.isConfigured()) {
       return { success: false, error: 'S3 not configured' };
     }
@@ -245,6 +248,41 @@ export class S3StorageProvider implements IFileStorageProvider {
       logger.error(
         { key, err: err instanceof Error ? err.message : String(err) },
         'Failed to generate signed download URL'
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Generates a pre-signed PUT URL for direct client-to-S3/R2/Yandex-Object-Storage upload.
+   * Bypasses Yandex API Gateway's 3.5 MB request body limit for large mobile photos.
+   */
+  public async getSignedUploadUrl(
+    key: string,
+    mimeType: string,
+    expiresInSeconds = 300
+  ): Promise<string | null> {
+    FencingService.assertNotFenced('File Storage Presigned Upload');
+
+    if (!this.isConfigured()) {
+      return null;
+    }
+
+    try {
+      const client = this.getS3Client();
+      const command = new PutObjectCommand({
+        Bucket: this.bucketName!,
+        Key: key,
+        ContentType: mimeType,
+      });
+
+      return await getSignedUrl(client, command, {
+        expiresIn: expiresInSeconds,
+      });
+    } catch (err: unknown) {
+      logger.error(
+        { key, err: err instanceof Error ? err.message : String(err) },
+        'Failed to generate signed upload URL'
       );
       return null;
     }

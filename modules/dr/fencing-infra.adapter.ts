@@ -351,13 +351,28 @@ export class LiveFencingInfrastructureAdapter implements IFencingInfrastructureA
 
       const probeBody = await probeRes.text().catch(() => '');
       const hasFencedHeader = probeRes.headers.get('x-cluster-fenced')?.toLowerCase() === 'true';
+      const clusterStateHeader = probeRes.headers.get('x-cluster-state')?.trim() || '';
+      let parsedErrorCode: string | undefined;
+      try {
+        const parsedJson = JSON.parse(probeBody) as { error?: unknown };
+        if (typeof parsedJson.error === 'string') {
+          parsedErrorCode = parsedJson.error;
+        }
+      } catch {
+        parsedErrorCode = undefined;
+      }
 
-      if (probeRes.status !== 503 || !hasFencedHeader || !probeBody.includes('PRIMARY_FENCED')) {
+      if (
+        probeRes.status !== 503 ||
+        !hasFencedHeader ||
+        parsedErrorCode !== 'PRIMARY_FENCED' ||
+        (clusterStateHeader !== '' && clusterStateHeader !== 'PRIMARY_FENCED')
+      ) {
         return {
           success: false,
           target: 'VERCEL',
           operation: 'revoke_traffic',
-          error: `VERCEL_LIVE_DEPLOYMENT_NOT_FENCED: Env PRIMARY_FENCED=true was saved, but running deployment still responded HTTP ${probeRes.status} (redeploy required before promotion).`,
+          error: `VERCEL_LIVE_DEPLOYMENT_NOT_FENCED: Env PRIMARY_FENCED=true was saved, but running deployment responded HTTP ${probeRes.status} (error=${parsedErrorCode || 'none'}, state=${clusterStateHeader || 'none'}). Redeploy required before promotion.`,
         };
       }
 

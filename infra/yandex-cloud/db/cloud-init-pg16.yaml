@@ -1,0 +1,68 @@
+#cloud-config
+# ==============================================================================
+# AliBros Logistics — Independent RU Standby PostgreSQL 16 + PgBouncer Cloud-Init
+# Target: Yandex Compute Cloud VM (2 vCPU 20%, 2 GB RAM, 20 GB network-hdd)
+# Budget: ~1 510 - 1 650 RUB/month (strictly <= 2 000 RUB/month)
+# ==============================================================================
+package_update: true
+package_upgrade: true
+packages:
+  - postgresql-16
+  - postgresql-client-16
+  - pgbouncer
+  - ufw
+  - jq
+  - curl
+  - awscli
+
+write_files:
+  - path: /etc/postgresql/16/main/conf.d/99-alibros-dr.conf
+    permissions: '0644'
+    content: |
+      listen_addresses = '*'
+      port = 5432
+      max_connections = 100
+      shared_buffers = 512MB
+      effective_cache_size = 1280MB
+      work_mem = 8MB
+      maintenance_work_mem = 128MB
+      wal_level = logical
+      max_wal_senders = 5
+      max_replication_slots = 5
+      ssl = on
+      log_min_duration_statement = 1000
+      log_connections = on
+      log_disconnections = on
+
+  - path: /etc/pgbouncer/pgbouncer.ini
+    permissions: '0640'
+    content: |
+      [databases]
+      alibros_ru_dr = host=127.0.0.1 port=5432 dbname=alibros_ru_dr
+
+      [pgbouncer]
+      listen_addr = *
+      listen_port = 6432
+      auth_type = scram-sha-256
+      auth_file = /etc/pgbouncer/userlist.txt
+      pool_mode = transaction
+      max_client_conn = 200
+      default_pool_size = 25
+      server_idle_timeout = 300
+      client_tls_sslmode = require
+      client_tls_key_file = /etc/ssl/private/ssl-cert-snakeoil.key
+      client_tls_cert_file = /etc/ssl/certs/ssl-cert-snakeoil.pem
+      ignore_startup_parameters = extra_float_digits,options
+
+runcmd:
+  - systemctl enable postgresql
+  - systemctl restart postgresql
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow 5432/tcp
+  - ufw allow 6432/tcp
+  - ufw --force enable
+  - |
+    su - postgres -c "psql -c \"CREATE DATABASE alibros_ru_dr;\""
+    su - postgres -c "psql -d alibros_ru_dr -c \"CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (id INT PRIMARY KEY DEFAULT 1, last_sync_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), source_commit TEXT, orders_count INT DEFAULT 0, users_count INT DEFAULT 0, lag_seconds INT DEFAULT 0, status TEXT NOT NULL DEFAULT 'INITIALIZED', last_error TEXT);\""
