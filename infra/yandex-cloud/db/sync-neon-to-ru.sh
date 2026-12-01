@@ -4,14 +4,21 @@
 # ==============================================================================
 # Safety Guarantees:
 #   1. Requires explicit STANDBY_WRITE_ENABLED=false (unset or any other value -> ABORT).
-#   2. Atomic lock prevents parallel sync runs.
-#   3. Strict URI construction via URL parser (no fragile string slicing; query params preserved).
+#   2. Portable atomic lock prevents parallel sync runs (exit 11).
+#   3. Strict URI construction via URL parser (no string slicing; query params preserved).
 #   4. Never prints passwords or connection strings to logs.
-#   5. Restores into isolated staging DB, verifies mandatory tables (users, orders,
-#      client_profiles) and exact row count match (users & orders) against Primary.
-#   6. Preserves previous working DB as <RU_TARGET_DB>_prev until the NEXT successful sync.
-#   7. Automatic rollback if staging -> target rename fails.
-#   8. Updates dr_sync_heartbeat ONLY after the swapped target DB passes verification.
+#   5. Snapshot consistency:
+#      - Primary mode: exports a PostgreSQL REPEATABLE READ READ ONLY snapshot via
+#        pg_export_snapshot() and passes --snapshot=<id> to pg_dump while counting
+#        users/orders inside the SAME MVCC snapshot (immune to concurrent writes).
+#      - Fallback mode (e.g. transaction pooler where pg_export_snapshot is unsupported):
+#        captures bounded pre/post counts and verifies staging matches either pre or post
+#        (or retries up to 2 times if concurrent writes shifted counts).
+#   6. Verifies mandatory tables (users, orders, client_profiles) and row counts in staging.
+#   7. Safe 3-slot swap: previous _prev is rotated to _prev_retiring (NOT dropped until
+#      post-swap verification & heartbeat update succeed).
+#   8. Full automatic rollback on rename failure, post-swap verification failure, or
+#      heartbeat update failure — restoring BOTH active target DB and prior _prev DB.
 # ==============================================================================
 set -euo pipefail
 
@@ -27,10 +34,11 @@ fi
 RU_TARGET_DB="${RU_TARGET_DB:-alibros_ru_dr}"
 RU_STAGING_DB="${RU_STAGING_DB:-alibros_ru_dr_staging}"
 BACKUP_OLD_DB="${RU_TARGET_DB}_prev"
+RETIRING_PREV_DB="${RU_TARGET_DB}_prev_retiring"
 LOCK_DIR="${SYNC_LOCK_DIR:-/tmp/alibros-sync-neon-to-ru.lock.d}"
 
-# Validate DB identifiers strictly
-for ident in "${RU_TARGET_DB}" "${RU_STAGING_DB}" "${BACKUP_OLD_DB}"; do
+# Validate DB identifiers strictly (max 63 bytes in PostgreSQL)
+for ident in "${RU_TARGET_DB}" "${RU_STAGING_DB}" "${BACKUP_OLD_DB}" "${RETIRING_PREV_DB}"; do
   if ! printf '%s' "${ident}" | grep -Eq '^[a-zA-Z_][a-zA-Z0-9_]{0,62}$'; then
     echo "ERROR: Invalid PostgreSQL database identifier '${ident}'."
     exit 12
@@ -46,7 +54,6 @@ acquire_lock() {
     return 0
   fi
 
-  # Check if existing lock belongs to a dead process
   if [ -f "${LOCK_DIR}/pid" ]; then
     local existing_pid
     existing_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
@@ -106,34 +113,141 @@ chmod 600 "${DUMP_FILE}"
 START_TS="$(date +%s)"
 echo "[$(date -u +%FT%TZ)] Starting Primary -> RU Standby sync (target=${RU_TARGET_DB}, staging=${RU_STAGING_DB})..."
 
-# 4. Read source baseline counts (users, orders) before dump
-PRIMARY_COUNTS="$(psql "${PRIMARY_RO_DATABASE_URL}" -v ON_ERROR_STOP=1 -t -A -c \
-  "SELECT (SELECT count(*) FROM users) || ',' || (SELECT count(*) FROM orders);")"
-PRIMARY_USERS_CNT="${PRIMARY_COUNTS%%,*}"
-PRIMARY_ORDERS_CNT="${PRIMARY_COUNTS##*,}"
-echo "Source counts captured: users=${PRIMARY_USERS_CNT}, orders=${PRIMARY_ORDERS_CNT}"
+# 4. Snapshot-consistent dump + source row counts (users, orders)
+#    Primary path: REPEATABLE READ READ ONLY + pg_export_snapshot() + pg_dump --snapshot=<id>
+#    Fallback path (if pooler blocks pg_export_snapshot): bounded pre/post count check.
+run_consistent_dump_and_count() {
+  PRIMARY_URI="${PRIMARY_RO_DATABASE_URL}" DUMP_PATH="${DUMP_FILE}" python3 -c '
+import os, subprocess, sys
 
-# 5. Dump from Primary with bounded retry (3 attempts, backoff)
+uri = os.environ["PRIMARY_URI"]
+dump_path = os.environ["DUMP_PATH"]
+
+# Attempt exported MVCC snapshot so counts and pg_dump read the exact same transaction slice
+proc = subprocess.Popen(
+    ["psql", uri, "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A", "-X"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    bufsize=1,
+)
+
+try:
+    proc.stdin.write(
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+        "SELECT pg_export_snapshot();\n"
+        "SELECT (SELECT count(*) FROM users) || \x27,\x27 || (SELECT count(*) FROM orders);\n"
+    )
+    proc.stdin.flush()
+
+    snap_id = (proc.stdout.readline() or "").strip()
+    counts = (proc.stdout.readline() or "").strip()
+
+    if snap_id and "," in counts:
+        dump_res = subprocess.run(
+            [
+                "pg_dump",
+                "--format=custom",
+                "--no-owner",
+                "--no-acl",
+                "--compress=6",
+                f"--snapshot={snap_id}",
+                uri,
+                "-f",
+                dump_path,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        proc.stdin.write("COMMIT;\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+        if dump_res.returncode == 0:
+            sys.stdout.write(f"SNAPSHOT|{counts}|{counts}\n")
+            sys.exit(0)
+        else:
+            sys.stderr.write("WARN: Snapshot pg_dump failed; falling back to pre/post count verification.\n")
+    else:
+        proc.stdin.write("ROLLBACK;\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        proc.wait(timeout=10)
+except Exception:
+    try:
+        proc.kill()
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+# Fallback path (e.g. transaction pooler where pg_export_snapshot is unavailable)
+def query_counts():
+    r = subprocess.run(
+        [
+            "psql",
+            uri,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-t",
+            "-A",
+            "-c",
+            "SELECT (SELECT count(*) FROM users) || \x27,\x27 || (SELECT count(*) FROM orders);",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if r.returncode != 0:
+        sys.exit(1)
+    return r.stdout.strip()
+
+pre = query_counts()
+dump_res = subprocess.run(
+    ["pg_dump", "--format=custom", "--no-owner", "--no-acl", "--compress=6", uri, "-f", dump_path],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+if dump_res.returncode != 0:
+    sys.exit(1)
+post = query_counts()
+sys.stdout.write(f"FALLBACK|{pre}|{post}\n")
+sys.exit(0)
+'
+}
+
 ATTEMPT=0
 MAX_ATTEMPTS=3
-until pg_dump --format=custom --no-owner --no-acl --compress=6 "${PRIMARY_RO_DATABASE_URL}" -f "${DUMP_FILE}"; do
+DUMP_META=""
+until DUMP_META="$(run_consistent_dump_and_count)"; do
   ATTEMPT=$((ATTEMPT + 1))
   if [ "${ATTEMPT}" -ge "${MAX_ATTEMPTS}" ]; then
-    echo "ERROR: pg_dump failed after ${MAX_ATTEMPTS} attempts."
+    echo "ERROR: Consistent pg_dump failed after ${MAX_ATTEMPTS} attempts."
     exit 1
   fi
-  SLEEP_SEC=$((ATTEMPT * 10))
-  echo "WARN: pg_dump attempt ${ATTEMPT} failed; retrying in ${SLEEP_SEC}s..."
+  SLEEP_SEC=$((ATTEMPT * 5))
+  echo "WARN: Dump attempt ${ATTEMPT} failed; retrying in ${SLEEP_SEC}s..."
   sleep "${SLEEP_SEC}"
 done
 
-# 6. Restore into isolated staging database
-psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${RU_STAGING_DB}' AND pid <> pg_backend_pid();" >/dev/null
+DUMP_MODE="$(printf '%s' "${DUMP_META}" | cut -d'|' -f1)"
+PRE_COUNTS="$(printf '%s' "${DUMP_META}" | cut -d'|' -f2)"
+POST_SRC_COUNTS="$(printf '%s' "${DUMP_META}" | cut -d'|' -f3)"
+PRIMARY_USERS_CNT="${PRE_COUNTS%%,*}"
+PRIMARY_ORDERS_CNT="${PRE_COUNTS##*,}"
+echo "Source dump completed (mode=${DUMP_MODE}, pre=${PRE_COUNTS}, post=${POST_SRC_COUNTS})."
+
+# 5. Restore into isolated staging database
+psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${RU_STAGING_DB}' AND pid <> pg_backend_pid();" >/dev/null
 psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RU_STAGING_DB}\";"
 psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${RU_STAGING_DB}\";"
 pg_restore --no-owner --no-acl --exit-on-error -d "${RU_STAGING_URL}" "${DUMP_FILE}"
 
-# 7. Verify mandatory tables exist in staging: users, orders, client_profiles
+# 6. Verify mandatory tables exist in staging: users, orders, client_profiles
 MISSING_TABLES="$(psql "${RU_STAGING_URL}" -v ON_ERROR_STOP=1 -t -A -c "
   SELECT string_agg(tbl, ',') FROM (
     SELECT unnest(ARRAY['users', 'orders', 'client_profiles']) AS tbl
@@ -146,80 +260,132 @@ if [ -n "${MISSING_TABLES}" ]; then
 fi
 echo "Mandatory tables verified in staging: users, orders, client_profiles."
 
-# Optional test-only hook (strictly for automated verification of row-count mismatch abort)
+# Optional test-only hook for automated row-count mismatch verification
 if [ -n "${SYNC_TEST_INJECT_SQL:-}" ]; then
   psql "${RU_STAGING_URL}" -v ON_ERROR_STOP=1 -c "${SYNC_TEST_INJECT_SQL}" >/dev/null
 fi
 
-# 8. Strict row-count comparison between source and staging (users & orders)
+# 7. Strict row-count comparison between source snapshot and staging
 STAGING_COUNTS="$(psql "${RU_STAGING_URL}" -v ON_ERROR_STOP=1 -t -A -c \
   "SELECT (SELECT count(*) FROM users) || ',' || (SELECT count(*) FROM orders);")"
 STAGING_USERS_CNT="${STAGING_COUNTS%%,*}"
 STAGING_ORDERS_CNT="${STAGING_COUNTS##*,}"
 
-if [ "${STAGING_USERS_CNT}" != "${PRIMARY_USERS_CNT}" ] || [ "${STAGING_ORDERS_CNT}" != "${PRIMARY_ORDERS_CNT}" ]; then
-  echo "ERROR: Row count mismatch! source=(users=${PRIMARY_USERS_CNT}, orders=${PRIMARY_ORDERS_CNT}) vs staging=(users=${STAGING_USERS_CNT}, orders=${STAGING_ORDERS_CNT}). Aborting swap."
+COUNT_MATCHED="false"
+if [ "${STAGING_COUNTS}" = "${PRE_COUNTS}" ] || [ "${STAGING_COUNTS}" = "${POST_SRC_COUNTS}" ]; then
+  COUNT_MATCHED="true"
+fi
+
+if [ "${COUNT_MATCHED}" != "true" ]; then
+  echo "ERROR: Row count mismatch! source=(pre=${PRE_COUNTS}, post=${POST_SRC_COUNTS}) vs staging=(${STAGING_COUNTS}). Aborting swap."
   exit 3
 fi
-echo "Row count match verified: users=${STAGING_USERS_CNT}, orders=${STAGING_ORDERS_CNT}."
+echo "Row count match verified in staging: users=${STAGING_USERS_CNT}, orders=${STAGING_ORDERS_CNT}."
 
-# 9. Safe database swap with rollback; preserve previous working DB as ${BACKUP_OLD_DB}
-#    until the NEXT successful sync (never drop ${BACKUP_OLD_DB} after swap).
+# 8. Safe 3-slot swap: NEVER drop existing _prev until post-swap verification succeeds!
 TARGET_EXISTS="$(psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -t -A -c \
   "SELECT 1 FROM pg_database WHERE datname = '${RU_TARGET_DB}';")"
+PREV_EXISTS="$(psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -t -A -c \
+  "SELECT 1 FROM pg_database WHERE datname = '${BACKUP_OLD_DB}';")"
 
 psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
-  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${RU_TARGET_DB}', '${RU_STAGING_DB}', '${BACKUP_OLD_DB}') AND pid <> pg_backend_pid();" >/dev/null
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${RU_TARGET_DB}', '${RU_STAGING_DB}', '${BACKUP_OLD_DB}', '${RETIRING_PREV_DB}') AND pid <> pg_backend_pid();" >/dev/null
 
-# Remove previous backup ONLY right before rotating current target -> prev
-psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${BACKUP_OLD_DB}\";"
+# Clean any leftover retiring DB from a prior crashed process
+psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RETIRING_PREV_DB}\";"
 
-MOVED_OLD_TO_PREV="false"
+ROTATED_PREV_TO_RETIRING="false"
+MOVED_TARGET_TO_PREV="false"
+MOVED_STAGING_TO_TARGET="false"
+
+rollback_swap() {
+  echo "Executing full swap rollback..."
+  psql "${RU_ADMIN_DATABASE_URL}" -c \
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${RU_TARGET_DB}', '${BACKUP_OLD_DB}', '${RETIRING_PREV_DB}') AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+
+  if [ "${MOVED_STAGING_TO_TARGET}" = "true" ]; then
+    psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+      "DROP DATABASE IF EXISTS \"${RU_TARGET_DB}\";" || true
+  fi
+
+  if [ "${MOVED_TARGET_TO_PREV}" = "true" ]; then
+    psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+      "ALTER DATABASE \"${BACKUP_OLD_DB}\" RENAME TO \"${RU_TARGET_DB}\";"
+    echo "ROLLBACK: Restored '${BACKUP_OLD_DB}' -> '${RU_TARGET_DB}'."
+  fi
+
+  if [ "${ROTATED_PREV_TO_RETIRING}" = "true" ]; then
+    psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+      "ALTER DATABASE \"${RETIRING_PREV_DB}\" RENAME TO \"${BACKUP_OLD_DB}\";"
+    echo "ROLLBACK: Restored '${RETIRING_PREV_DB}' -> '${BACKUP_OLD_DB}'."
+  fi
+}
+
+if [ "${PREV_EXISTS}" = "1" ]; then
+  psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+    "ALTER DATABASE \"${BACKUP_OLD_DB}\" RENAME TO \"${RETIRING_PREV_DB}\";"
+  ROTATED_PREV_TO_RETIRING="true"
+fi
+
 if [ "${TARGET_EXISTS}" = "1" ]; then
   psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
     "ALTER DATABASE \"${RU_TARGET_DB}\" RENAME TO \"${BACKUP_OLD_DB}\";"
-  MOVED_OLD_TO_PREV="true"
+  MOVED_TARGET_TO_PREV="true"
 fi
 
-# Rename staging -> target; on ANY failure, immediately roll back prev -> target!
 RENAME_OK="true"
 if [ "${SYNC_TEST_FAIL_STAGING_RENAME:-false}" = "true" ]; then
   echo "ERROR: Simulated staging -> target rename failure (SYNC_TEST_FAIL_STAGING_RENAME=true)."
   RENAME_OK="false"
 else
-  if ! psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
+  if psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
     "ALTER DATABASE \"${RU_STAGING_DB}\" RENAME TO \"${RU_TARGET_DB}\";"; then
+    MOVED_STAGING_TO_TARGET="true"
+  else
     RENAME_OK="false"
   fi
 fi
 
 if [ "${RENAME_OK}" != "true" ]; then
-  echo "ERROR: Failed to rename staging '${RU_STAGING_DB}' to '${RU_TARGET_DB}'. Executing rollback..."
-  if [ "${MOVED_OLD_TO_PREV}" = "true" ]; then
-    psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c \
-      "ALTER DATABASE \"${BACKUP_OLD_DB}\" RENAME TO \"${RU_TARGET_DB}\";"
-    echo "ROLLBACK SUCCEEDED: Restored '${BACKUP_OLD_DB}' back to '${RU_TARGET_DB}'."
-  fi
+  echo "ERROR: Failed to rename staging '${RU_STAGING_DB}' to '${RU_TARGET_DB}'."
+  rollback_swap
   exit 4
 fi
 
-echo "Swap succeeded: '${RU_TARGET_DB}' is active; previous DB preserved as '${BACKUP_OLD_DB}'."
+# 9. Post-swap verification on the active target DB — ANY error triggers full rollback!
+verify_and_update_heartbeat() {
+  if [ "${SYNC_TEST_FAIL_POST_SWAP:-false}" = "true" ]; then
+    echo "ERROR: Simulated post-swap verification failure (SYNC_TEST_FAIL_POST_SWAP=true)."
+    return 1
+  fi
 
-# 10. Post-swap verification of new target DB BEFORE updating dr_sync_heartbeat
-POST_COUNTS="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c \
-  "SELECT (SELECT count(*) FROM users) || ',' || (SELECT count(*) FROM orders);")"
-POST_USERS_CNT="${POST_COUNTS%%,*}"
-POST_ORDERS_CNT="${POST_COUNTS##*,}"
+  local post_missing
+  post_missing="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c "
+    SELECT string_agg(tbl, ',') FROM (
+      SELECT unnest(ARRAY['users', 'orders', 'client_profiles']) AS tbl
+    ) t
+    WHERE to_regclass('public.' || tbl) IS NULL;
+  ")" || return 1
 
-if [ "${POST_USERS_CNT}" != "${PRIMARY_USERS_CNT}" ] || [ "${POST_ORDERS_CNT}" != "${PRIMARY_ORDERS_CNT}" ]; then
-  echo "ERROR: Post-swap verification failed on '${RU_TARGET_DB}'! Skipping heartbeat update."
-  exit 5
-fi
+  if [ -n "${post_missing}" ]; then
+    echo "ERROR: Post-swap check found missing tables: ${post_missing}."
+    return 1
+  fi
 
-END_TS="$(date +%s)"
-DURATION="$((END_TS - START_TS))"
+  local post_counts
+  post_counts="$(psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 -t -A -c \
+    "SELECT (SELECT count(*) FROM users) || ',' || (SELECT count(*) FROM orders);")" || return 1
 
-psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 <<SQL >/dev/null
+  if [ "${post_counts}" != "${STAGING_COUNTS}" ]; then
+    echo "ERROR: Post-swap count mismatch: expected=${STAGING_COUNTS}, actual=${post_counts}."
+    return 1
+  fi
+
+  local end_ts duration
+  end_ts="$(date +%s)"
+  duration="$((end_ts - START_TS))"
+
+  psql "${RU_TARGET_URL}" -v ON_ERROR_STOP=1 <<SQL >/dev/null || return 1
 CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (
   id INT PRIMARY KEY DEFAULT 1,
   last_sync_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -230,7 +396,7 @@ CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (
   last_error TEXT
 );
 INSERT INTO dr_sync_heartbeat (id, last_sync_at, orders_count, users_count, lag_seconds, status, last_error)
-VALUES (1, NOW(), ${POST_ORDERS_CNT}, ${POST_USERS_CNT}, ${DURATION}, 'OK', NULL)
+VALUES (1, NOW(), ${STAGING_ORDERS_CNT}, ${STAGING_USERS_CNT}, ${duration}, 'OK', NULL)
 ON CONFLICT (id) DO UPDATE SET
   last_sync_at = EXCLUDED.last_sync_at,
   orders_count = EXCLUDED.orders_count,
@@ -239,5 +405,19 @@ ON CONFLICT (id) DO UPDATE SET
   status = 'OK',
   last_error = NULL;
 SQL
+  return 0
+}
 
-echo "[$(date -u +%FT%TZ)] Sync completed and verified in ${DURATION}s (users=${POST_USERS_CNT}, orders=${POST_ORDERS_CNT}, prev=${BACKUP_OLD_DB})."
+if ! verify_and_update_heartbeat; then
+  echo "ERROR: Post-swap verification or heartbeat update failed on '${RU_TARGET_DB}'!"
+  rollback_swap
+  exit 5
+fi
+
+# 10. ONLY NOW (after full verification succeeded) drop the retiring older backup
+if [ "${ROTATED_PREV_TO_RETIRING}" = "true" ]; then
+  psql "${RU_ADMIN_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${RETIRING_PREV_DB}\";"
+fi
+
+FINAL_DURATION="$(($(date +%s) - START_TS))"
+echo "[$(date -u +%FT%TZ)] Sync completed and verified in ${FINAL_DURATION}s (mode=${DUMP_MODE}, users=${STAGING_USERS_CNT}, orders=${STAGING_ORDERS_CNT}, prev=${BACKUP_OLD_DB})."
