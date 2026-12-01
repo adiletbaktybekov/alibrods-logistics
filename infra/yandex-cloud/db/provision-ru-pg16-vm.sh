@@ -5,7 +5,7 @@
 # Estimated Monthly Cost (Yandex Cloud, Intel Ice Lake, ru-central1-a):
 #   - 2 vCPU (20% core fraction) + 2 GB RAM : ~1 224 RUB/month
 #   - 20 GB network-hdd                     : ~95 RUB/month
-#   - 1 public IPv4 (optional if VPC-only)  : ~190 RUB/month
+#   - 1 public IPv4                         : ~190 RUB/month
 #   - Object Storage daily backups (~2 GB)  : ~10 RUB/month
 #   TOTAL                                   : ~1 519 RUB/month (<= 2 000 RUB/month)
 #
@@ -30,7 +30,22 @@ if [ ! -f "${SSH_PUB_KEY}" ]; then
   exit 1
 fi
 
-echo "=== Provisioning Yandex Compute VM '${VM_NAME}' (2 vCPU 20%, 2 GB RAM, 20 GB HDD) ==="
+KEY_CONTENT="$(tr -d '\r\n' < "${SSH_PUB_KEY}")"
+if ! printf '%s' "${KEY_CONTENT}" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( [A-Za-z0-9._@+-]+)?$'; then
+  echo "ERROR: Invalid SSH public key format in ${SSH_PUB_KEY}. Expected single-line ssh-ed25519/ssh-rsa/ecdsa-sha2-nistp256 key."
+  exit 1
+fi
+
+echo "=== Checking whether VM '${VM_NAME}' already exists in folder '${FOLDER_ID}' ==="
+EXISTING_VM="$(yc compute instance list --folder-id "${FOLDER_ID}" --format json \
+  | node -e "const a=JSON.parse(require('fs').readFileSync(0,'utf8')); const f=a.find(i=>i.name==='${VM_NAME}'); console.log(f ? f.id : '');")"
+
+if [ -n "${EXISTING_VM}" ]; then
+  echo "VM '${VM_NAME}' already exists (id=${EXISTING_VM}). Skipping creation to prevent duplicates."
+  exit 0
+fi
+
+echo "=== Provisioning Yandex Compute VM '${VM_NAME}' (2 vCPU 20%, 2 GB RAM, 20 GB HDD, 1 IPv4) ==="
 yc compute instance create \
   --folder-id "${FOLDER_ID}" \
   --name "${VM_NAME}" \
@@ -45,6 +60,6 @@ yc compute instance create \
   --ssh-key "${SSH_PUB_KEY}"
 
 echo "VM '${VM_NAME}' created. Next steps:"
-echo "  1. Create strong independent roles 'alibros_ru_app' (read-only by default in standby) and 'alibros_sync' on the VM."
-echo "  2. Restrict YC Security Group port 5432/6432 strictly to VPC / operator CIDR."
-echo "  3. Configure systemd timer for infra/yandex-cloud/db/sync-neon-to-ru.sh (every 10 min) and backup-ru-pg16.sh (daily)."
+echo "  1. SSH into VM, create strong roles 'alibros_ru_app' (read-only in standby) and 'alibros_sync', configure /etc/pgbouncer/userlist.txt, then enable pgbouncer."
+echo "  2. Keep PostgreSQL/PgBouncer on 127.0.0.1 (or internal VPC only); do NOT expose 5432/6432 publicly."
+echo "  3. Configure systemd timers for infra/yandex-cloud/db/sync-neon-to-ru.sh (every 10 min) and backup-ru-pg16.sh (daily)."

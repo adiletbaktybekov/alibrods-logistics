@@ -2,7 +2,11 @@
 # ==============================================================================
 # AliBros Logistics — Independent RU Standby PostgreSQL 16 + PgBouncer Cloud-Init
 # Target: Yandex Compute Cloud VM (2 vCPU 20%, 2 GB RAM, 20 GB network-hdd)
-# Budget: ~1 510 - 1 650 RUB/month (strictly <= 2 000 RUB/month)
+# Budget: ~1 519 RUB/month (strictly <= 2 000 RUB/month)
+# Security:
+#   - PostgreSQL & PgBouncer bound strictly to 127.0.0.1 (no public 5432/6432).
+#   - UFW denies all incoming traffic by default; SSH (22/tcp) rate-limited.
+#   - PostgreSQL starts automatically; PgBouncer stays disabled until users are configured.
 # ==============================================================================
 package_update: true
 package_upgrade: true
@@ -19,7 +23,7 @@ write_files:
   - path: /etc/postgresql/16/main/conf.d/99-alibros-dr.conf
     permissions: '0644'
     content: |
-      listen_addresses = '*'
+      listen_addresses = '127.0.0.1'
       port = 5432
       max_connections = 100
       shared_buffers = 512MB
@@ -41,7 +45,7 @@ write_files:
       alibros_ru_dr = host=127.0.0.1 port=5432 dbname=alibros_ru_dr
 
       [pgbouncer]
-      listen_addr = *
+      listen_addr = 127.0.0.1
       listen_port = 6432
       auth_type = scram-sha-256
       auth_file = /etc/pgbouncer/userlist.txt
@@ -57,12 +61,12 @@ write_files:
 runcmd:
   - systemctl enable postgresql
   - systemctl restart postgresql
+  - systemctl stop pgbouncer || true
+  - systemctl disable pgbouncer || true
   - ufw default deny incoming
   - ufw default allow outgoing
-  - ufw allow 22/tcp
-  - ufw allow 5432/tcp
-  - ufw allow 6432/tcp
+  - ufw limit 22/tcp
   - ufw --force enable
   - |
-    su - postgres -c "psql -c \"CREATE DATABASE alibros_ru_dr;\""
+    su - postgres -c "psql -tc \"SELECT 1 FROM pg_database WHERE datname = 'alibros_ru_dr'\" | grep -q 1 || psql -c \"CREATE DATABASE alibros_ru_dr;\""
     su - postgres -c "psql -d alibros_ru_dr -c \"CREATE TABLE IF NOT EXISTS dr_sync_heartbeat (id INT PRIMARY KEY DEFAULT 1, last_sync_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), source_commit TEXT, orders_count INT DEFAULT 0, users_count INT DEFAULT 0, lag_seconds INT DEFAULT 0, status TEXT NOT NULL DEFAULT 'INITIALIZED', last_error TEXT);\""
