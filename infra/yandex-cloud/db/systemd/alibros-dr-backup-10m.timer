@@ -1,0 +1,11 @@
+[Unit]
+Description=Run AliBros DR PG18 Logical Backup every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=15
+Persistent=true
+Unit=alibros-dr-backup-10m.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run AliBros DR PG18 Daily Logical Backup (30-day retention)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+Unit=alibros-dr-backup-daily.service
+
+[Install]
+WantedBy=timers.target

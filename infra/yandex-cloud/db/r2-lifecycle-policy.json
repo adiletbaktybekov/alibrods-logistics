@@ -1,0 +1,44 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-10m-backups-after-24h",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "pg18-backups/staging/10m/"
+      },
+      "Expiration": {
+        "Days": 1
+      }
+    },
+    {
+      "ID": "expire-prod-10m-backups-after-24h",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "pg18-backups/prod/10m/"
+      },
+      "Expiration": {
+        "Days": 1
+      }
+    },
+    {
+      "ID": "expire-staging-daily-backups-after-30d",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "pg18-backups/staging/daily/"
+      },
+      "Expiration": {
+        "Days": 30
+      }
+    },
+    {
+      "ID": "expire-prod-daily-backups-after-30d",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "pg18-backups/prod/daily/"
+      },
+      "Expiration": {
+        "Days": 30
+      }
+    }
+  ]
+}

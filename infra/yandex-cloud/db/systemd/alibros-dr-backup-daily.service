@@ -1,0 +1,17 @@
+[Unit]
+Description=AliBros DR PostgreSQL 18 Logical Backup (Daily retention tier)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/alibros-dr/backup.env
+Environment=BACKUP_TIER=daily
+ExecStart=/usr/local/bin/alibros-backup-ru-pg18.sh
+Nice=10
+IOSchedulingClass=best-effort
+TimeoutStartSec=600
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/tmp
+NoNewPrivileges=true
