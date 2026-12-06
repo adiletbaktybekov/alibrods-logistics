@@ -1,17 +1,21 @@
 [Unit]
 Description=AliBros DR PostgreSQL 18 Logical Backup (10-minute tier)
 After=network-online.target postgresql.service
-Wants=network-online.target
+Wants=network-online.target postgresql.service
 
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/alibros-dr/backup.env
 Environment=BACKUP_TIER=10m
+Environment=DR_BACKUP_LOCK_FILE=/run/alibros-dr/backup.lock
+RuntimeDirectory=alibros-dr
+RuntimeDirectoryPreserve=yes
+ExecStartPre=/usr/bin/pg_isready -h 127.0.0.1 -p 5432 -t 10
 ExecStart=/usr/local/bin/alibros-backup-ru-pg18.sh
 Nice=10
 IOSchedulingClass=best-effort
 TimeoutStartSec=300
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/tmp
+ReadWritePaths=/tmp /run/alibros-dr
 NoNewPrivileges=true

@@ -58,11 +58,23 @@ if [ -z "${PG_DUMP_MAJOR}" ] || [ "${PG_DUMP_MAJOR}" -lt 18 ]; then
   exit 20
 fi
 
-# Atomic lock to prevent overlapping 10m/daily runs
-LOCK_DIR="${DR_BACKUP_LOCK_DIR:-/tmp/alibros-dr-backup-${BACKUP_ENV_LABEL}.lock.d}"
-if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
-  echo "ABORT: Another DR backup process is already running (lock: ${LOCK_DIR})."
-  exit 14
+# Kernel flock lock (shared across 10m/daily systemd PrivateTmp units, auto-released on crash/reboot),
+# with portable mkdir lock fallback for macOS local runs.
+LOCK_DIR=""
+if command -v flock >/dev/null 2>&1; then
+  LOCK_FILE="${DR_BACKUP_LOCK_FILE:-/tmp/alibros-dr-backup-${BACKUP_ENV_LABEL}.lock}"
+  mkdir -p "$(dirname "${LOCK_FILE}")" 2>/dev/null || true
+  exec 9>"${LOCK_FILE}"
+  if ! flock -n 9; then
+    echo "ABORT: Another DR backup process is already running (flock: ${LOCK_FILE})."
+    exit 14
+  fi
+else
+  LOCK_DIR="${DR_BACKUP_LOCK_DIR:-/tmp/alibros-dr-backup-${BACKUP_ENV_LABEL}.lock.d}"
+  if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+    echo "ABORT: Another DR backup process is already running (lock: ${LOCK_DIR})."
+    exit 14
+  fi
 fi
 
 BACKUP_FILE=""
@@ -80,7 +92,7 @@ cleanup() {
       psql -X -c "DROP DATABASE IF EXISTS \"${VERIFY_DB}\";" >/dev/null 2>&1 || true
     )
   fi
-  rmdir "${LOCK_DIR}" 2>/dev/null || true
+  [ -n "${LOCK_DIR}" ] && rmdir "${LOCK_DIR}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
