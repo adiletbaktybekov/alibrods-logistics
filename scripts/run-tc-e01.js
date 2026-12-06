@@ -22,30 +22,14 @@ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 // 1. SAFETY & ENVIRONMENT GUARDS
 // ============================================================================
 
+const { verifyTargetDatabase, assertNotProductionUrl } = require('./check-db-target.js');
+
 function assertDatabaseSafety(name, rawUrl) {
-  if (!rawUrl) {
-    throw new Error(`[FATAL] ${name} is not set in environment.`);
-  }
-
-  const parsed = new URL(rawUrl);
-  const dbName = parsed.pathname.replace(/^\//, '');
-  const isStaging = dbName === 'alibros_staging';
-  const isNeon = parsed.hostname.includes('neon.tech');
-  const isProduction =
-    dbName.toLowerCase().includes('prod') ||
-    parsed.hostname.toLowerCase().includes('prod');
-
-  if (!isStaging) {
-    throw new Error(`[FATAL] Target database '${dbName}' is NOT 'alibros_staging'! Aborting.`);
-  }
-  if (isProduction) {
-    throw new Error(`[FATAL] Detected production flag in database URL! Aborting.`);
-  }
-  if (!isNeon) {
-    throw new Error(`[FATAL] Host '${parsed.hostname}' is not a Neon database! Aborting.`);
-  }
-
-  return { host: parsed.hostname, dbName };
+  // Unconditionally block confirmed Production (ep-restless-wave-b9k0ye9q) and backup endpoints
+  assertNotProductionUrl(name, rawUrl);
+  // Enforce full isolated Staging validation on BOTH DATABASE_URL and DIRECT_URL
+  const verified = verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+  return { host: name === 'DIRECT_URL' ? verified.directHost : verified.pooledHost, dbName: verified.database };
 }
 
 // Generate valid minimal JPEG buffer with SOI, APP0 (JFIF), and EOI markers

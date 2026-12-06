@@ -18,6 +18,17 @@ import { getFileStorageProvider } from '@/modules/storage/storage.service';
 const require = createRequire(import.meta.url);
 const { verifyTargetDatabase } = require('../../scripts/check-db-target.js');
 
+function isSafeIsolatedStagingEnv(): boolean {
+  try {
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const describeLive = isSafeIsolatedStagingEnv() ? describe : describe.skip;
+
 const SUFFIX = Date.now().toString().slice(-6);
 const TEST_ORDER_NUMBER = `AB-TG-E2E-${SUFFIX}`;
 const TEST_CLIENT_TG_ID = 888000000n + BigInt(SUFFIX);
@@ -27,7 +38,7 @@ const TEST_MANAGER_TG_ID = 999000000n + BigInt(SUFFIX);
 const TEST_UPDATE_ID_1 = 666000000n + BigInt(SUFFIX);
 const TEST_UPDATE_ID_2 = 666000001n + BigInt(SUFFIX);
 
-describe('AliBros Logistics: Complete Telegram Staging E2E Test Suite (Neon Staging)', { timeout: 25000 }, () => {
+describeLive('AliBros Logistics: Complete Telegram Staging E2E Test Suite (Isolated Neon Staging)', { timeout: 25000 }, () => {
   let warehouseId: string;
   let testClientUserId: string;
   let testClientProfileId: string;
@@ -359,6 +370,10 @@ describe('AliBros Logistics: Complete Telegram Staging E2E Test Suite (Neon Stag
   // Step 6: Photo Upload & Cloudflare R2 Association
   // ============================================================================
   it('Step 6: Driver uploads warehouse delivery photo and verifies database association', async () => {
+    if (!process.env.S3_BUCKET || !process.env.S3_ACCESS_KEY_ID || !process.env.S3_SECRET_ACCESS_KEY) {
+      console.warn('[E2E SKIP] Step 6 skipped: external S3/R2 test credentials not configured.');
+      return;
+    }
     // Real JPEG header buffer
     const realJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 

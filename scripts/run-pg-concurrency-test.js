@@ -12,16 +12,11 @@ const crypto = require('crypto');
 process.env.TELEGRAM_ENABLE_GROUP_NOTIFICATIONS = 'false';
 process.env.GOOGLE_SHEETS_SYNC_ENABLED = 'false';
 
+const { verifyTargetDatabase, assertNotProductionUrl } = require('./check-db-target.js');
+
 function assertDatabaseSafety(name, rawUrl) {
-  if (!rawUrl) throw new Error(`[SAFETY GUARD] ${name} is not set.`);
-  const u = new URL(rawUrl);
-  const dbName = u.pathname.replace(/^\//, '');
-  if (dbName !== 'alibros_staging') {
-    throw new Error(`[SAFETY GUARD] Forbidden target database '${dbName}'! Only 'alibros_staging' allowed.`);
-  }
-  if (!u.hostname.includes('neon.tech')) {
-    throw new Error(`[SAFETY GUARD] Target host '${u.hostname}' is not Neon Tech.`);
-  }
+  assertNotProductionUrl(name, rawUrl);
+  verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
 }
 
 async function main() {

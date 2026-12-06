@@ -4,10 +4,22 @@ import { IdempotencyService, computeCanonicalPayloadHash } from '@/lib/security/
 import { OrdersService } from '@/modules/orders/orders.service';
 import { AuthenticatedUser } from '@/types/rbac';
 import { AssignmentStatus, OrderStatus } from '@prisma/client';
+import { createRequire } from 'node:module';
 
-const rawDbUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || '';
-const isStagingDb = rawDbUrl.includes('alibros_staging');
+const require = createRequire(import.meta.url);
+const { verifyTargetDatabase } = require('../../scripts/check-db-target.js');
 
+function isSafeIsolatedStagingEnv(): boolean {
+  try {
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+    // Requires legacy baseline fixture AB-20261109-3783; opt-in on fresh Staging DBs
+    return process.env.RUN_LEGACY_TC_E01_TESTS === 'true';
+  } catch {
+    return false;
+  }
+}
+
+const isStagingDb = isSafeIsolatedStagingEnv();
 const describeLive = isStagingDb ? describe : describe.skip;
 
 describeLive('Neon Staging Real PostgreSQL Concurrency & Idempotency Test Suite', { timeout: 25000 }, () => {
@@ -22,15 +34,8 @@ describeLive('Neon Staging Real PostgreSQL Concurrency & Idempotency Test Suite'
   let driverProfileId: string;
 
   beforeAll(async () => {
-    // 1. Safety Checks
-    if (!isStagingDb) {
-      throw new Error(`[SAFETY GUARD] Test allowed only on 'alibros_staging'.`);
-    }
-    const u = new URL(rawDbUrl);
-    const dbName = u.pathname.replace(/^\//, '');
-    if (dbName !== 'alibros_staging') {
-      throw new Error(`[SAFETY GUARD] Forbidden database '${dbName}'! Test allowed only on 'alibros_staging'.`);
-    }
+    // 1. Safety Checks — block confirmed Production (ep-restless-wave-b9k0ye9q) and require isolated Staging
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
 
     process.env.TELEGRAM_ENABLE_GROUP_NOTIFICATIONS = 'false';
     process.env.GOOGLE_SHEETS_SYNC_ENABLED = 'false';

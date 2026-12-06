@@ -7,7 +7,6 @@ import argon2 from 'argon2';
 const require = createRequire(import.meta.url);
 const {
   verifyTargetDatabase: checkTargetSafety,
-  ALLOWED_ENDPOINT_ID,
   ALLOWED_DATABASE_NAME,
 } = require('./check-db-target.js');
 
@@ -92,11 +91,11 @@ function promptVisible(query: string): Promise<string> {
 /**
  * Строгая проверка целевой базы данных:
  * Использует централизованный валидатор scripts/check-db-target.js.
- * Разрешён запуск исключительно на dedicated Staging endpoint ep-restless-wave-b9k0ye9q / neondb.
+ * Production endpoint ep-restless-wave-b9k0ye9q и backup ep-dawn-wildflower-b98aa1ax жёстко заблокированы.
  */
 export function verifyTargetDatabase(databaseUrl = process.env.DATABASE_URL, directUrl = process.env.DIRECT_URL) {
   console.log('----------------------------------------------------------------');
-  console.log(`🔒 Проверка безопасности целевой базы данных (${ALLOWED_ENDPOINT_ID}/${ALLOWED_DATABASE_NAME})...`);
+  console.log(`🔒 Проверка безопасности целевой базы данных (Isolated Staging / ${ALLOWED_DATABASE_NAME})...`);
 
   try {
     const res = checkTargetSafety(databaseUrl, directUrl);

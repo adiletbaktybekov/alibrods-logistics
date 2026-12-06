@@ -5,10 +5,25 @@ import { S3Client, HeadObjectCommand } from "@aws-sdk/client-s3";
 import { OrdersService } from "@/modules/orders/orders.service";
 import { getGoogleSheetsClient, resetGoogleSheetsClient, GoogleSheetsSyncRecord } from "@/integrations/google-sheets/client";
 import crypto from "crypto";
+import { createRequire } from "node:module";
 
-const rawDbUrl = process.env.DIRECT_URL || process.env.DATABASE_URL || "";
-const isStagingDb = rawDbUrl.includes("alibros_staging");
-const describeLive = isStagingDb ? describe : describe.skip;
+const require = createRequire(import.meta.url);
+const { verifyTargetDatabase } = require("../../scripts/check-db-target.js");
+
+function isSafeIsolatedStagingEnv(): boolean {
+  try {
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+    return Boolean(
+      process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL &&
+      process.env.GOOGLE_PRIVATE_KEY &&
+      process.env.GOOGLE_SHEETS_SPREADSHEET_ID
+    );
+  } catch {
+    return false;
+  }
+}
+
+const describeLive = isSafeIsolatedStagingEnv() ? describe : describe.skip;
 
 async function getAccessToken(serviceAccountEmail: string, privateKey: string) {
   let key = privateKey.trim();
@@ -74,11 +89,7 @@ describeLive("Google Sheets Integration — Phase 2: Controlled E2E Export & Imp
     // -------------------------------------------------------------------------
     // STEP 1: PRE-CHECK — SAFETY & INTEGRITY GUARDS
     // -------------------------------------------------------------------------
-    const u = new URL(rawDbUrl);
-    const dbName = u.pathname.replace(/^\//, "");
-    if (dbName !== "alibros_staging") {
-      throw new Error("[SAFETY GUARD FAILURE] Forbidden database: " + dbName);
-    }
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
 
     if (!serviceAccountEmail || !privateKey || !spreadsheetId) {
       throw new Error("Google Sheets credentials missing in environment!");

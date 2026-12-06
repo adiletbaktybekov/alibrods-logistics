@@ -23,21 +23,12 @@ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 // 1. SAFETY & ENVIRONMENT GUARDS
 // ============================================================================
 
+const { verifyTargetDatabase, assertNotProductionUrl } = require('./check-db-target.js');
+
 function assertDatabaseSafety(name, rawUrl) {
-  if (!rawUrl) throw new Error(`[FATAL] ${name} is not set in environment.`);
-  const parsed = new URL(rawUrl);
-  const dbName = parsed.pathname.replace(/^\//, '');
-  const isStaging = dbName === 'alibros_staging';
-  const isNeon = parsed.hostname.includes('neon.tech');
-  const isProduction =
-    dbName.toLowerCase().includes('prod') ||
-    parsed.hostname.toLowerCase().includes('prod');
-
-  if (!isStaging) throw new Error(`[FATAL] Database '${dbName}' is NOT 'alibros_staging'! Aborting.`);
-  if (isProduction) throw new Error(`[FATAL] Detected production flag! Aborting.`);
-  if (!isNeon) throw new Error(`[FATAL] Host '${parsed.hostname}' is not Neon! Aborting.`);
-
-  return { host: parsed.hostname, dbName };
+  assertNotProductionUrl(name, rawUrl);
+  const verified = verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+  return { host: name === 'DIRECT_URL' ? verified.directHost : verified.pooledHost, dbName: verified.database };
 }
 
 function httpGet(urlStr) {

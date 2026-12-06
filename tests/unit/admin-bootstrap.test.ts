@@ -1,26 +1,35 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { validatePasswordComplexity } from '@/lib/security/password';
 import { validatePasswordComplexity as validateAdminPassword, verifyTargetDatabase } from '../../scripts/init-admin';
 import { UserRole } from '@prisma/client';
 
 const {
-  ALLOWED_ENDPOINT_ID,
-  ALLOWED_POOLED_HOST,
-  ALLOWED_DIRECT_HOST,
+  PRODUCTION_ENDPOINT_IDS,
   ALLOWED_DATABASE_NAME,
   OLD_ENDPOINT_ID,
 } = require('../../scripts/check-db-target.js');
 
 describe('SUPER_ADMIN Bootstrap Security & Centralized Validator', () => {
-  const validPooled = `postgresql://neondb_owner:dummySecret123@${ALLOWED_POOLED_HOST}/${ALLOWED_DATABASE_NAME}?sslmode=require`;
-  const validDirect = `postgresql://neondb_owner:dummySecret123@${ALLOWED_DIRECT_HOST}/${ALLOWED_DATABASE_NAME}?sslmode=require`;
+  const TEST_STAGING_EP = 'ep-new-isolated-staging-9999';
+  const validPooled = `postgresql://neondb_owner:dummySecret123@${TEST_STAGING_EP}-pooler.c-7.eu-central-1.aws.neon.tech/${ALLOWED_DATABASE_NAME}?sslmode=require`;
+  const validDirect = `postgresql://neondb_owner:dummySecret123@${TEST_STAGING_EP}.c-7.eu-central-1.aws.neon.tech/${ALLOWED_DATABASE_NAME}?sslmode=require`;
+  const origStagingEp = process.env.STAGING_ALLOWED_ENDPOINT_ID;
 
-  it('1. verifyTargetDatabase in init-admin accepts dedicated Staging endpoint', () => {
+  beforeEach(() => {
+    process.env.STAGING_ALLOWED_ENDPOINT_ID = TEST_STAGING_EP;
+  });
+
+  afterEach(() => {
+    if (origStagingEp === undefined) delete process.env.STAGING_ALLOWED_ENDPOINT_ID;
+    else process.env.STAGING_ALLOWED_ENDPOINT_ID = origStagingEp;
+  });
+
+  it('1. verifyTargetDatabase in init-admin accepts configured isolated Staging endpoint', () => {
     const res = verifyTargetDatabase(validPooled, validDirect);
-    expect(res.endpointId).toBe(ALLOWED_ENDPOINT_ID);
+    expect(res.endpointId).toBe(TEST_STAGING_EP);
     expect(res.database).toBe(ALLOWED_DATABASE_NAME);
-    expect(res.pooledHost).toBe(ALLOWED_POOLED_HOST);
-    expect(res.directHost).toBe(ALLOWED_DIRECT_HOST);
+    expect(res.pooledHost).toBe(`${TEST_STAGING_EP}-pooler.c-7.eu-central-1.aws.neon.tech`);
+    expect(res.directHost).toBe(`${TEST_STAGING_EP}.c-7.eu-central-1.aws.neon.tech`);
   });
 
   it('2. verifyTargetDatabase in init-admin rejects old staging endpoint (ep-dawn-wildflower-b98aa1ax)', () => {
@@ -37,14 +46,16 @@ describe('SUPER_ADMIN Bootstrap Security & Centralized Validator', () => {
     consoleSpy.mockRestore();
   });
 
-  it('3. verifyTargetDatabase in init-admin rejects Production database/endpoint', () => {
-    const prodPooled = `postgresql://user:pass@ep-production-db.c-7.eu-central-1.aws.neon.tech/alibros_production?sslmode=require`;
+  it('3. verifyTargetDatabase in init-admin hard-blocks confirmed Production endpoint (ep-restless-wave-b9k0ye9q)', () => {
+    const prodEp = PRODUCTION_ENDPOINT_IDS[0];
+    const prodPooled = `postgresql://neondb_owner:pass@${prodEp}-pooler.c-7.eu-central-1.aws.neon.tech/neondb?sslmode=require`;
+    const prodDirect = `postgresql://neondb_owner:pass@${prodEp}.c-7.eu-central-1.aws.neon.tech/neondb?sslmode=require`;
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('PROCESS_EXIT_CALLED');
     }) as any);
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    expect(() => verifyTargetDatabase(prodPooled, validDirect)).toThrow('PROCESS_EXIT_CALLED');
+    expect(() => verifyTargetDatabase(prodPooled, prodDirect)).toThrow('PROCESS_EXIT_CALLED');
     expect(exitSpy).toHaveBeenCalledWith(1);
 
     exitSpy.mockRestore();

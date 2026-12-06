@@ -1,4 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest';
+import { createRequire } from 'node:module';
 import { prisma } from '@/database/prisma';
 import { UserRole, OrderStatus } from '@prisma/client';
 import { AuthService } from '@/modules/auth/auth.service';
@@ -8,7 +9,21 @@ import { createClientOrderSchema } from '@/modules/orders/orders.dto';
 import { signAuthToken, verifyAuthToken } from '@/lib/security/jwt';
 import { ForbiddenError } from '@/lib/errors';
 
-describe('CRITICAL: Client Order Creation End-to-End on Neon Staging', () => {
+const require = createRequire(import.meta.url);
+const { verifyTargetDatabase } = require('../../scripts/check-db-target.js');
+
+function isSafeIsolatedStagingEnv(): boolean {
+  try {
+    verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const describeLive = isSafeIsolatedStagingEnv() ? describe : describe.skip;
+
+describeLive('CRITICAL: Client Order Creation End-to-End on Isolated Neon Staging', () => {
   const timestamp = Date.now();
   const testPhone = `+996777${String(timestamp).slice(-6)}`;
   const testEmail = `e2e-seller-${timestamp}@alibros-staging.internal`;
@@ -34,9 +49,10 @@ describe('CRITICAL: Client Order Creation End-to-End on Neon Staging', () => {
     }
   });
 
-  it('1. Confirms target database is dedicated Neon Staging', () => {
-    const dbUrl = process.env.DATABASE_URL || '';
-    expect(dbUrl).toContain('ep-restless-wave-b9k0ye9q');
+  it('1. Confirms target database is isolated Neon Staging and NOT Production', () => {
+    const verified = verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+    expect(verified.success).toBe(true);
+    expect(verified.endpointId).not.toBe('ep-restless-wave-b9k0ye9q');
   });
 
   it('2. Registers a dedicated test seller with simplified password policy', async () => {

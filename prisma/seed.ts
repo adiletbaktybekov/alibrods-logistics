@@ -1,4 +1,11 @@
 import { PrismaClient, MarketplaceType } from '@prisma/client';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { verifyTargetDatabase } = require('../scripts/check-db-target.js');
+
+// Strictly block seeding against confirmed Production (ep-restless-wave-b9k0ye9q) or unverified DBs
+verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
 
 const prisma = new PrismaClient();
 

@@ -1,4 +1,9 @@
 const { PrismaClient } = require('@prisma/client');
+const { verifyTargetDatabase } = require('./check-db-target.js');
+
+// Block accidental execution against confirmed Production (ep-restless-wave-b9k0ye9q)
+verifyTargetDatabase(process.env.DATABASE_URL, process.env.DIRECT_URL);
+
 const prisma = new PrismaClient();
 
 async function main() {

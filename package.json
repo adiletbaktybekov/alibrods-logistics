@@ -14,7 +14,7 @@
     "test:watch": "node --env-file-if-exists=.env.local ./node_modules/vitest/vitest.mjs",
     "prisma:generate": "prisma generate",
     "prisma:validate": "node --env-file-if-exists=.env.local ./node_modules/prisma/build/index.js validate",
-    "prisma:migrate:deploy": "node --env-file-if-exists=.env.local ./node_modules/prisma/build/index.js migrate deploy",
+    "prisma:migrate:deploy": "node --env-file-if-exists=.env.local scripts/check-db-target.js && node --env-file-if-exists=.env.local ./node_modules/prisma/build/index.js migrate deploy",
     "prisma:migrate:status": "node --env-file-if-exists=.env.local ./node_modules/prisma/build/index.js migrate status",
     "prisma:seed": "node --env-file-if-exists=.env.local --experimental-strip-types prisma/seed.ts",
     "admin:init": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/init-admin.ts",
