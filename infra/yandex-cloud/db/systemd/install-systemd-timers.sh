@@ -19,8 +19,8 @@ install -m 0755 "${DB_DIR}/verify-dr-vm-security.sh" /usr/local/bin/alibros-veri
 
 if [ ! -f /etc/alibros-dr/backup.env ]; then
   install -m 0600 "${SCRIPT_DIR}/alibros-dr-env.example" /etc/alibros-dr/backup.env
-  echo "Created /etc/alibros-dr/backup.env (chmod 600). Populate R2 & Staging DB credentials before starting timers."
 fi
+chmod 0600 /etc/alibros-dr/backup.env
 
 install -m 0644 "${SCRIPT_DIR}/alibros-dr-backup-10m.service" /etc/systemd/system/
 install -m 0644 "${SCRIPT_DIR}/alibros-dr-backup-10m.timer" /etc/systemd/system/
@@ -31,8 +31,13 @@ systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/alibros-dr-backup-10m.service /etc/systemd/system/alibros-dr-backup-10m.timer
 systemd-analyze verify /etc/systemd/system/alibros-dr-backup-daily.service /etc/systemd/system/alibros-dr-backup-daily.timer
 
-systemctl enable --now alibros-dr-backup-10m.timer
-systemctl enable --now alibros-dr-backup-daily.timer
-
-echo "=== Active DR Timers ==="
-systemctl list-timers --all 'alibros-dr-*'
+if grep -qE '<(USER|PASS|LOCAL_PG18_PASS|CLOUDFLARE_ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)>' /etc/alibros-dr/backup.env; then
+  echo "Units installed and verified, but /etc/alibros-dr/backup.env still contains placeholder values."
+  echo "Next steps:"
+  echo "  1. Populate /etc/alibros-dr/backup.env (keep chmod 600 and STANDBY_WRITE_ENABLED=false)"
+  echo "  2. Run: sudo systemctl enable --now alibros-dr-backup-10m.timer alibros-dr-backup-daily.timer"
+else
+  systemctl enable --now alibros-dr-backup-10m.timer alibros-dr-backup-daily.timer
+  echo "=== Active DR Timers ==="
+  systemctl list-timers --all 'alibros-dr-*'
+fi
