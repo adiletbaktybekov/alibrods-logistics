@@ -28,6 +28,13 @@ if [ "${STANDBY_WRITE_ENABLED:-}" != "false" ]; then
   exit 10
 fi
 
+# 1b. Fail-fast PostgreSQL client version check (Production Neon is PG 18.7)
+PG_DUMP_MAJOR="$(pg_dump --version | sed -nE 's/.* ([0-9]+)\.[0-9]+.*/\1/p')"
+if [ -z "${PG_DUMP_MAJOR}" ] || [ "${PG_DUMP_MAJOR}" -lt 18 ]; then
+  echo "ABORT: pg_dump major version >= 18 is required to sync Production PG 18.7 (found: $(pg_dump --version))."
+  exit 13
+fi
+
 : "${PRIMARY_RO_DATABASE_URL:?PRIMARY_RO_DATABASE_URL (read-only source URI) is required}"
 : "${RU_ADMIN_DATABASE_URL:?RU_ADMIN_DATABASE_URL (RU PG16 admin URI) is required}"
 
