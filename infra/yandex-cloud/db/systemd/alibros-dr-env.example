@@ -24,3 +24,16 @@ AWS_DEFAULT_REGION="auto"
 # Integrity verification
 VERIFY_RESTORE=true
 VERIFY_DOWNLOAD_SHA256=true
+
+# Freshness SLA thresholds (used by alibros-dr-freshness.timer)
+MAX_AGE_10M_MINUTES=30
+MAX_AGE_DAILY_HOURS=26
+
+# Optional external failure alerting (used by alibros-dr-notify-failure@.service)
+# Note: api.telegram.org is blocked directly from RU VPS; use a webhook or relay URL.
+# DR_ALERT_WEBHOOK_URL="https://example.com/your-alert-webhook"
+# DR_ALERT_WEBHOOK_HEADER="Authorization: Bearer <TOKEN>"
+# DR_ALERT_TELEGRAM_BOT_TOKEN="<OPTIONAL_BOT_TOKEN>"
+# DR_ALERT_TELEGRAM_CHAT_ID="<OPTIONAL_CHAT_ID>"
+# DR_ALERT_TELEGRAM_API_BASE="https://your-telegram-relay.example.com"
+# DR_ALERT_COOLDOWN_SEC=900

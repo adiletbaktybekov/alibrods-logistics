@@ -39,9 +39,11 @@ check "PgBouncer 6432 NOT listening on 0.0.0.0 or [::]" bash -c '! ss -lnt | awk
 check "/etc/alibros-dr/backup.env exists with mode 600" bash -c '[ -f /etc/alibros-dr/backup.env ] && [ "$(stat -c %a /etc/alibros-dr/backup.env)" = "600" ]'
 check "STANDBY_WRITE_ENABLED=false enforced in backup.env" bash -c 'grep -Eq "^STANDBY_WRITE_ENABLED=false$" /etc/alibros-dr/backup.env'
 
-# 5. systemd timers enabled
+# 5. systemd timers & failure alerting enabled
 check "alibros-dr-backup-10m.timer enabled & active" bash -c 'systemctl is-enabled --quiet alibros-dr-backup-10m.timer && systemctl is-active --quiet alibros-dr-backup-10m.timer'
 check "alibros-dr-backup-daily.timer enabled & active" bash -c 'systemctl is-enabled --quiet alibros-dr-backup-daily.timer && systemctl is-active --quiet alibros-dr-backup-daily.timer'
+check "alibros-dr-freshness.timer enabled & active" bash -c 'systemctl is-enabled --quiet alibros-dr-freshness.timer && systemctl is-active --quiet alibros-dr-freshness.timer'
+check "OnFailure alert handler wired on DR services" bash -c 'grep -q "^OnFailure=alibros-dr-notify-failure@%n.service$" /etc/systemd/system/alibros-dr-backup-10m.service && grep -q "^OnFailure=alibros-dr-notify-failure@%n.service$" /etc/systemd/system/alibros-dr-backup-daily.service && grep -q "^OnFailure=alibros-dr-notify-failure@%n.service$" /etc/systemd/system/alibros-dr-freshness.service'
 
 echo "=== Summary: PASS=${PASS}, FAIL=${FAIL} ==="
 [ "${FAIL}" -eq 0 ]

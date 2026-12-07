@@ -39,6 +39,16 @@
       "Expiration": {
         "Days": 30
       }
+    },
+    {
+      "ID": "abort-incomplete-multipart-uploads-after-1d",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": ""
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
     }
   ]
 }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check AliBros DR R2 Backup Freshness every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=20
+Persistent=true
+Unit=alibros-dr-freshness.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=AliBros DR Cloudflare R2 Backup Freshness Monitor
+After=network-online.target
+Wants=network-online.target
+OnFailure=alibros-dr-notify-failure@%n.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/alibros-dr/backup.env
+ExecStart=/usr/local/bin/alibros-check-r2-backup-freshness.sh
+Nice=10
+TimeoutStartSec=60
+PrivateTmp=true
+ProtectSystem=strict
+NoNewPrivileges=true

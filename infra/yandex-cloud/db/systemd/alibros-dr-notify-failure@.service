@@ -1,0 +1,16 @@
+[Unit]
+Description=AliBros DR Failure Notification Handler for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/alibros-dr/backup.env
+ExecStart=/usr/local/bin/alibros-notify-dr-failure.sh %i
+RuntimeDirectory=alibros-dr
+RuntimeDirectoryPreserve=yes
+LogsDirectory=alibros-dr
+TimeoutStartSec=45
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/log/alibros-dr /run/alibros-dr
+NoNewPrivileges=true
