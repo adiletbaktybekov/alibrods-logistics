@@ -1,0 +1,30 @@
+[Unit]
+Description=AliBros Logistics Next.js Standalone (RU Edge on FirstVDS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alibros
+Group=alibros
+WorkingDirectory=/opt/alibros-web/current
+EnvironmentFile=/etc/alibros-web/app.env
+Environment=NODE_ENV=production
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3000
+Environment=NODE_OPTIONS=--max-old-space-size=512
+ExecStart=/usr/bin/node /opt/alibros-web/current/scripts/standalone-server.mjs
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+Nice=5
+MemoryHigh=512M
+MemoryMax=768M
+CPUQuota=75%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/alibros-web/current/.next/cache
+
+[Install]
+WantedBy=multi-user.target
