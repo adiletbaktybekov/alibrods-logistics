@@ -195,6 +195,65 @@ if [ -n "${BACKUP_BUCKET}" ] && [ -n "${BACKUP_ENDPOINT}" ]; then
     fi
     echo "[${STAMP}] R2/S3 SHA256 round-trip VERIFIED: ${REMOTE_SHA256}"
   fi
+
+  # Defense-in-depth retention pruning (complements R2 bucket lifecycle rules; works with Object Read & Write token).
+  # Runs ONLY after the new backup is uploaded & verified, and always preserves at least MIN_KEEP_BACKUPS newest dumps.
+  RETENTION_PRUNE_ENABLED="${RETENTION_PRUNE_ENABLED:-true}"
+  if [ "${RETENTION_PRUNE_ENABLED}" = "true" ]; then
+    if [ "${BACKUP_TIER}" = "10m" ]; then
+      RETENTION_HOURS="${RETENTION_HOURS_10M:-24}"
+    else
+      RETENTION_HOURS="${RETENTION_HOURS_DAILY:-720}"
+    fi
+    MIN_KEEP_BACKUPS="${MIN_KEEP_BACKUPS:-2}"
+    LIST_JSON="$(aws s3api list-objects-v2 \
+      --bucket "${BACKUP_BUCKET}" \
+      --prefix "${BACKUP_PREFIX}/" \
+      --endpoint-url "${BACKUP_ENDPOINT}" \
+      --output json 2>/dev/null || echo '{}')"
+    EXPIRED_KEYS="$(printf '%s' "${LIST_JSON}" | python3 -c '
+import datetime, json, sys
+
+retention_hours = int(sys.argv[1])
+min_keep = int(sys.argv[2])
+data = json.load(sys.stdin)
+contents = data.get("Contents") or []
+all_keys = {obj["Key"] for obj in contents if "Key" in obj}
+dumps = [obj for obj in contents if obj.get("Key", "").endswith(".dump")]
+dumps.sort(key=lambda o: o.get("LastModified", ""), reverse=True)
+
+cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=retention_hours)
+to_delete = []
+for idx, obj in enumerate(dumps):
+    if idx < min_keep:
+        continue
+    lm_raw = obj.get("LastModified", "")
+    if not lm_raw:
+        continue
+    lm = datetime.datetime.fromisoformat(lm_raw.replace("Z", "+00:00"))
+    if lm < cutoff:
+        key = obj["Key"]
+        to_delete.append(key)
+        sha_key = key + ".sha256"
+        if sha_key in all_keys:
+            to_delete.append(sha_key)
+
+for k in to_delete:
+    print(k)
+' "${RETENTION_HOURS}" "${MIN_KEEP_BACKUPS}")"
+    if [ -n "${EXPIRED_KEYS}" ]; then
+      PRUNED_COUNT=0
+      while IFS= read -r old_key; do
+        [ -z "${old_key}" ] && continue
+        aws s3 rm "s3://${BACKUP_BUCKET}/${old_key}" --endpoint-url "${BACKUP_ENDPOINT}" --only-show-errors
+        echo "[${STAMP}] Retention pruned (>${RETENTION_HOURS}h): ${old_key}"
+        PRUNED_COUNT=$((PRUNED_COUNT + 1))
+      done <<< "${EXPIRED_KEYS}"
+      echo "[${STAMP}] Retention prune complete: removed ${PRUNED_COUNT} expired object(s) under ${BACKUP_PREFIX}/ (kept >= ${MIN_KEEP_BACKUPS} newest)."
+    else
+      echo "[${STAMP}] Retention check (${RETENTION_HOURS}h, min_keep=${MIN_KEEP_BACKUPS}): no expired objects under ${BACKUP_PREFIX}/."
+    fi
+  fi
 else
   echo "[${STAMP}] DR_BACKUP_BUCKET/DR_S3_ENDPOINT not set; skipped remote R2/S3 upload."
 fi

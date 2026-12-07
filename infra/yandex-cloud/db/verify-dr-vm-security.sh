@@ -30,10 +30,10 @@ check "pg_restore major version >= 18" bash -c 'v=$(pg_restore --version | sed -
 check "UFW active with default deny incoming" bash -c 'ufw status verbose | grep -q "Status: active" && ufw status verbose | grep -q "deny (incoming)"'
 check "UFW SSH 22/tcp rate-limited" bash -c 'ufw status | grep -Eq "22/tcp.*LIMIT"'
 
-# 3. PostgreSQL & PgBouncer strictly bound to 127.0.0.1 (no 0.0.0.0 or [::])
-check "PostgreSQL 5432 NOT listening on 0.0.0.0 or [::]" bash -c '! ss -lnt | grep -E "(:5432\b)" | grep -Eq "(0\.0\.0\.0|\*:|\[::\])"'
-check "PostgreSQL 5432 listening on 127.0.0.1" bash -c 'ss -lnt | grep -Eq "127\.0\.0\.1:5432\b"'
-check "PgBouncer 6432 NOT listening on 0.0.0.0 or [::]" bash -c '! ss -lnt | grep -E "(:6432\b)" | grep -Eq "(0\.0\.0\.0|\*:|\[::\])"'
+# 3. PostgreSQL & PgBouncer strictly bound to 127.0.0.1 (no 0.0.0.0 or [::] in Local Address column)
+check "PostgreSQL 5432 NOT listening on 0.0.0.0 or [::]" bash -c '! ss -lnt | awk "\$4 ~ /:5432\$/ {print \$4}" | grep -Eq "^(0\.0\.0\.0|\*|\[::\]):"'
+check "PostgreSQL 5432 listening on 127.0.0.1" bash -c 'ss -lnt | awk "\$4 == \"127.0.0.1:5432\"" | grep -q .'
+check "PgBouncer 6432 NOT listening on 0.0.0.0 or [::]" bash -c '! ss -lnt | awk "\$4 ~ /:6432\$/ {print \$4}" | grep -Eq "^(0\.0\.0\.0|\*|\[::\]):"'
 
 # 4. Env file permissions & STANDBY_WRITE_ENABLED=false
 check "/etc/alibros-dr/backup.env exists with mode 600" bash -c '[ -f /etc/alibros-dr/backup.env ] && [ "$(stat -c %a /etc/alibros-dr/backup.env)" = "600" ]'

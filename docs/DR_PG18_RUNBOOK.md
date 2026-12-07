@@ -25,18 +25,19 @@
 
 ---
 
-## 2. Развёртывание DR VPS (Ubuntu 24.04 + PostgreSQL 18)
+## 2. Развёртывание и конфигурация DR VPS (Ubuntu 24.04 + PostgreSQL 18.7)
 
-После явного утверждения бюджета запустите GitHub Actions workflow **`.github/workflows/provision-ru-pg18-vm.yml`** (или локально `infra/yandex-cloud/db/provision-ru-pg18-vm.sh`):
-- Параметры VM: **Ubuntu 24.04 LTS**, **2 vCPU (20%)**, **2 GB RAM**, **30 GB disk**, **PostgreSQL 18 + PgBouncer** (устанавливается из официального PGDG-репозитория `cloud-init-pg18.yaml`).
-- Безопасность по умолчанию:
-  - PostgreSQL (`5432`) и PgBouncer (`6432`) слушают **только `127.0.0.1`**;
-  - `ufw default deny incoming`, `ufw limit 22/tcp`;
-  - PgBouncer остаётся выключенным до ручной настройки ролей.
+### Текущий проверенный Staging DR VPS
+- **IP:** `141.133.190.68` (SSH по ED25519-ключу, UFW: `default deny incoming`, `22/tcp LIMIT`)
+- **OS / Ресурсы:** Ubuntu 24.04.5 LTS, 1 vCPU, 2 GB RAM (+ 900 MB swap), 60 GB SSD
+- **PostgreSQL:** 18.7 (`listen_addresses = 'localhost'`, порт `5432` только на `127.0.0.1`, `scram-sha-256`, `shared_buffers = 256MB`, `max_connections = 30`)
+- **Инструменты:** AWS CLI v2 (`2.43.3`), `pg_dump`/`pg_restore`/`psql` 18.7, Python 3.12, `flock`
+
+*(Для альтернативного развёртывания в Yandex Cloud сохранены `.github/workflows/provision-ru-pg18-vm.yml`, `infra/yandex-cloud/db/provision-ru-pg18-vm.sh` и `cloud-init-pg18.yaml`.)*
 
 ---
 
-## 3. Настройка systemd-таймеров (10 мин + daily) и проверка безопасности на VM
+## 3. Настройка systemd-таймеров (10 мин + daily), retention и проверка безопасности на VM
 
 На DR VPS (по SSH):
 ```bash
@@ -44,6 +45,23 @@ sudo ./infra/yandex-cloud/db/systemd/install-systemd-timers.sh
 sudo nano /etc/alibros-dr/backup.env   # заполнить R2 и Staging SOURCE_DATABASE_URL, оставить STANDBY_WRITE_ENABLED=false
 sudo chmod 600 /etc/alibros-dr/backup.env
 sudo /usr/local/bin/alibros-verify-dr-vm-security.sh
+```
+
+> **Важно по `/etc/alibros-dr/backup.env`:**
+> - **НЕ задавайте** `DR_BACKUP_PREFIX` и `BACKUP_TIER` внутри `/etc/alibros-dr/backup.env` — иначе оба systemd-сервиса будут писать в один и тот же префикс. Без них `alibros-dr-backup-10m.service` автоматически пишет в `pg18-backups/<env>/10m/`, а `alibros-dr-backup-daily.service` — в `pg18-backups/<env>/daily/`.
+> - `RU_ADMIN_DATABASE_URL` на VPS должен указывать на локальный PostgreSQL 18 (`postgresql://postgres:<LOCAL_PG18_PASS>@127.0.0.1:5432/postgres`).
+> - `STANDBY_WRITE_ENABLED=false` и `ALLOW_PRODUCTION_BACKUP=false` обязательны для Staging.
+
+### Двухуровневый Retention (24 часа для `10m`, 30 дней для `daily`)
+1. **Bucket-level (Cloudflare R2 Dashboard):** правила из `infra/yandex-cloud/db/r2-lifecycle-policy.json` (`Days: 1` для `10m/`, `Days: 30` для `daily/`). Примечание: least-privilege токен `alibros-dr-backups-rw` (`Object Read & Write`) намеренно не имеет прав на `Get/PutBucketLifecycleConfiguration` — это настраивается владельцем в Cloudflare Dashboard.
+2. **Client-side defense-in-depth (`backup-ru-pg18.sh`):** после успешной загрузки и SHA-256 round-trip верификации новой копии скрипт автоматически удаляет устаревшие пары `.dump` + `.dump.sha256` старше `24h` (`10m`) / `720h` (`daily`) в текущем префиксе, **гарантированно сохраняя не менее `MIN_KEEP_BACKUPS=2` последних копий**.
+
+### Мониторинг и диагностика на VPS
+```bash
+systemctl list-timers --all 'alibros-dr-*'
+journalctl -u alibros-dr-backup-10m.service -n 30 --no-pager
+journalctl -u alibros-dr-backup-daily.service -n 30 --no-pager
+/usr/local/bin/alibros-verify-dr-vm-security.sh
 ```
 
 ---
