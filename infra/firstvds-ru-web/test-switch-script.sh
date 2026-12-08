@@ -152,7 +152,7 @@ cat > "${MOCK_BIN}/psql" <<EOF
 printf 'psql %s\n' "\$*" >> "${ARGV_LOG}"
 G3="\$(cat "${STATE_DIR}/gate3.mode" 2>/dev/null || echo ok)"
 if [ "\${G3}" = "ok" ]; then
-  echo "neondb|wild-sea-86447159|br-snowy-violet-b93o61cs|23|t|_prisma_migrations,audit_logs,client_profiles,driver_photo_sessions,driver_profiles,idempotency_keys,integration_settings,manager_profiles,news_articles,news_deliveries,notifications,order_assignments,order_destinations,order_items,order_photos,order_status_history,orders,rate_limit_entries,telegram_accounts,telegram_pairing_codes,telegram_processed_updates,users,warehouses"
+  echo "neondb|wild-sea-86447159|br-snowy-violet-b93o61cs|23|true|_prisma_migrations,audit_logs,client_profiles,driver_photo_sessions,driver_profiles,idempotency_keys,integration_settings,manager_profiles,news_articles,news_deliveries,notifications,order_assignments,order_destinations,order_items,order_photos,order_status_history,orders,rate_limit_entries,telegram_accounts,telegram_pairing_codes,telegram_processed_updates,users,warehouses"
   exit 0
 elif [ "\${G3}" = "wrong_branch" ]; then
   echo "neondb|wild-sea-86447159|br-wrong-branch-000|23|t|users,orders"

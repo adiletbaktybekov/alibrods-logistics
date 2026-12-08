@@ -433,7 +433,7 @@ assert db == 'neondb', f"db={db}"
 assert proj == exp_proj, f"project={proj}"
 assert br == exp_br, f"branch={br}"
 assert int(tbls) >= 23, f"tables={tbls}"
-assert has_seq == 't', f"order_number_seq={has_seq}"
+assert has_seq in ('t', 'true'), f"order_number_seq={has_seq}"
 assert not missing_tables, f"missing_tables={missing_tables}"
 print(f"[PASS] Gate 3: Production DB identity verified (db={db}, project={proj}, branch={br}, tables={tbls}, core_tables=OK, order_number_seq=true)")
 PY
