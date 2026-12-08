@@ -1,137 +1,86 @@
-# AliBros Logistics — Production Cutover & Rollback Runbook (RU Edge `https://ru.alibros.ru`)
+# AliBros Logistics — Final Production Switch & Auto-Rollback Runbook (RU Edge `https://ru.alibros.ru`)
 
 > **Сервер:** FirstVDS VPS `141.133.190.68` (Ubuntu 24.04.5, 1 vCPU, 2 GB RAM + 2 GB `/swapfile` + 900 MB `zram0`, 60 GB SSD)  
-> **Архитектура:** Stateless Next.js 15.2.8 Standalone (`alibros-web.service`, `127.0.0.1:3000`) за Nginx HTTP/2 (`https://ru.alibros.ru`, Let's Encrypt), подключённый к **единой** Production БД (Neon PG 18.7), единому R2 и единому `JWT_SECRET` с `www.alibros.ru`.  
-> **DR-изоляция:** PostgreSQL 18.7 (`127.0.0.1:5432`), `/etc/alibros-dr/backup.env` (`ALLOW_PRODUCTION_BACKUP=false`, `STANDBY_WRITE_ENABLED=false`) и таймеры `10m`/`daily`/`freshness` **не затрагиваются**.
+> **Подтверждённая Production DB:** Neon Project `alibros-staging` (`wild-sea-86447159`), Branch `br-snowy-violet-b93o61cs`, Database `neondb`, Endpoint `ep-restless-wave-b9k0ye9q-pooler.c-7.eu-central-1.aws.neon.tech` (PostgreSQL 18.7, 23 таблицы, 6 миграций, `order_number_seq` существует, `last_value=9`).  
+> **Изоляция:** Vercel Production (`https://www.alibros.ru`), Neon схема/миграции, DNS `alibros.ru`/`www.alibros.ru` и DR-контур (`/etc/alibros-dr/backup.env`, `ALLOW_PRODUCTION_BACKUP=false`, PostgreSQL 18.7) **не затрагиваются**.
 
 ---
 
-## 1. Подтверждённая готовность и нагрузочный тест FirstVDS
+## 1. Архитектура Active-Active и Fencing
 
-- **Нагрузочный тест (60 параллельных HTTPS HTTP/2 запросов одновременно с работающим DR-бэкапом `alibros-dr-backup-10m.service`):**
-  - `60/60 HTTP 200` (`0` ошибок, `0` таймаутов)
-  - `/login`: `p50 = 382 ms`, `p95 = 419 ms`, `max = 444 ms`
-  - `/api/health` (с запросом в Neon EU): `p50 = 330 ms`, `p95 = 663 ms`, `max = 677 ms`
-  - `alibros-dr-backup-10m.service`: завершился параллельно с кодом `0` (за 14 сек, SHA-256 round-trip verified)
-  - Потребление ресурсов после теста: `547 MB / 1799 MB` RAM (`1251 MB` свободно), `alibros-web.service` `111 MB` (`peak 180.5 MB` при лимите `512M/768M`), `load average: 0.07`, DR security audit `PASS=13, FAIL=0`.
-- **Совместимость Production (`main`) и RU-узла:**
-  - `prisma/schema.prisma`: 100% идентична.
-  - `order_number_seq`: `main` уже использует `SELECT nextval('order_number_seq')`; миграция `20261130000000_add_order_number_seq` идемпотентна (проверено в PG 18.7).
-  - Cookies & JWT: единое имя `alibros_token` (`HttpOnly`, `Secure`, `SameSite=Lax`, host-only per-domain).
-  - Fencing: `APP_REGION=ru-mirror` не включает `STANDBY_READ_ONLY` и не добавляет префикс `RU-`; fail-closed защита для `APP_ROLE=standby` сохранена.
-  - Cloudflare R2: реальный цикл `presign PUT → HTTP 200 → GET + SHA-256 → DELETE → HTTP 404` подтверждён.
-
----
-
-## 2. Точный список переменных для `/etc/alibros-web/app.env` (Production)
-
-> Файл `/etc/alibros-web/app.env` хранится **только на VPS** с правами `chmod 640`, владелец `root:alibros`. **Никогда не коммитьте секреты в Git и не пересылайте их в чат.**
-
-| Переменная | Обязательна | Источник / Значение |
+| Параметр | Vercel Production (`www.alibros.ru`) | FirstVDS RU Edge (`ru.alibros.ru`) |
 |---|---|---|
-| `NODE_ENV` | Да | `production` |
-| `APP_REGION` | Да | `ru-mirror` *(не `ru` и не `APP_ROLE=standby`, чтобы не блокировать запись на единую БД)* |
-| `HOSTNAME` | Да | `127.0.0.1` |
-| `PORT` | Да | `3000` |
-| `NEXT_PUBLIC_APP_URL` | Да | `https://ru.alibros.ru` |
-| `JWT_EXPIRES_IN` | Да | `7d` |
-| `DATABASE_URL` | Да | Боевой Neon pooler URI из Vercel Production |
-| `DIRECT_URL` | Да | Боевой Neon direct URI из Vercel Production |
-| `JWT_SECRET` | Да | **Точно такой же**, как в Vercel Production |
-| `CRON_SECRET` | Да | Из Vercel Production |
-| `S3_ENDPOINT` | Да | Cloudflare R2 endpoint (боевой бакет фото) из Vercel Production |
-| `S3_BUCKET` | Да | Имя боевого R2-бакета фото из Vercel Production |
-| `S3_REGION` | Да | `auto` |
-| `S3_ACCESS_KEY_ID` | Да | Из Vercel Production |
-| `S3_SECRET_ACCESS_KEY` | Да | Из Vercel Production |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Для Sheets | Из Vercel Production |
-| `GOOGLE_PRIVATE_KEY` | Для Sheets | Из Vercel Production (с экранированными `\n`) |
-| `GOOGLE_SHEETS_SPREADSHEET_ID` | Для Sheets | Из Vercel Production |
-| `GOOGLE_SHEETS_SHEET_ID` | Для Sheets | Из Vercel Production |
-| `GOOGLE_SHEETS_SHEET_NAME` | Для Sheets | Из Vercel Production |
-| `TELEGRAM_RELAY_URL` | Для Telegram | `https://www.alibros.ru/api/internal/telegram-relay` |
-| `TELEGRAM_RELAY_SECRET` | Для Telegram | Общий 64-hex секрет (`openssl rand -hex 32`), добавленный в Vercel Production |
-| `TELEGRAM_ENABLE_GROUP_NOTIFICATIONS` | Для Telegram | `true` (после успешного теста Relay; до теста — `false`) |
-| `TELEGRAM_MANAGER_GROUP_CHAT_ID` | Для Telegram | Из Vercel Production |
-| `TELEGRAM_MANAGER_GROUP_TOPIC_ID` | Опционально | Из Vercel Production |
-
-*(Боевые `TELEGRAM_*_BOT_TOKEN` на российском VPS **не нужны** — токены остаются исключительно на стороне Vercel Relay.)*
+| **БД** | `ep-restless-wave-b9k0ye9q-pooler` / `neondb` | Та же самая `ep-restless-wave-b9k0ye9q-pooler` / `neondb` |
+| **`APP_ROLE` / `APP_REGION`** | не заданы (`PRIMARY_ACTIVE`) | `APP_ROLE` не задан, `APP_REGION=ru-mirror` (`PRIMARY_ACTIVE`) |
+| **`isFenced` / `writeAllowed`** | `false` / `true` | `false` / `true` |
+| **Нумерация заказов** | `SELECT nextval('order_number_seq')` | `SELECT nextval('order_number_seq')` *(без префикса `RU-`, 0 коллизий)* |
+| **Идемпотентность / Rate Limit** | Общие PG-таблицы `idempotency_keys` и `rate_limit_entries` | Те же общие PG-таблицы |
+| **Telegram Webhooks & Cron** | Активны **только** на `www.alibros.ru` | Отключены на RU-узле (0 дублей) |
+| **Исходящий Telegram** | Напрямую к `api.telegram.org` | Через `TELEGRAM_RELAY_URL` → Vercel (`0514c3e`) → `api.telegram.org` |
+| **DR Standby Fencing** | — | При `APP_ROLE=standby` или `APP_REGION=ru` остаётся fail-closed (`isFenced=true`, `writeAllowed=false`) |
 
 ---
 
-## 3. Предварительные проверки (до переключения Production)
+## 2. Автоматизированный сценарий переключения с auto-rollback
 
-### 3.1. Настройка `TELEGRAM_RELAY_SECRET` на Vercel (после merge PR #1 `feat/telegram-relay-for-main`)
-1. Смержить PR #1 (`feat/telegram-relay-for-main` → `main`) и дождаться деплоя Vercel.
-2. Локально сгенерировать секрет (не выводить в логи/чат):
-   ```bash
-   openssl rand -hex 32
-   ```
-3. Добавить `TELEGRAM_RELAY_SECRET` в **Vercel Dashboard → Project Settings → Environment Variables (Production)** и выполнить Redeploy.
-4. Проверить с FirstVDS `141.133.190.68` через тестового бота и личный/тестовый чат (`TEST_TELEGRAM_CHAT_ID`, **не** боевую группу):
-   ```bash
-   TELEGRAM_RELAY_URL="https://www.alibros.ru/api/internal/telegram-relay" \
-   TELEGRAM_RELAY_SECRET="<SECRET>" \
-   TEST_TELEGRAM_CHAT_ID="<PERSONAL_OR_TEST_CHAT_ID>" \
-   ./infra/firstvds-ru-web/test-telegram-relay-e2e.sh
-   ```
+Скрипт: [`infra/firstvds-ru-web/switch-ru-edge-to-production.sh`](../infra/firstvds-ru-web/switch-ru-edge-to-production.sh)
 
-### 3.2. Безопасная проверка Google Sheets на отдельной тестовой таблице
-1. Создать отдельную тестовую Google-таблицу и выдать доступ `Editor` для тестового Service Account (не трогая боевую таблицу).
-2. Выполнить проверку существующим скриптом:
-   ```bash
-   GOOGLE_SHEETS_SPREADSHEET_ID="<TEST_SPREADSHEET_ID>" \
-   GOOGLE_SHEETS_SHEET_NAME="Заявки" \
-   GOOGLE_SERVICE_ACCOUNT_EMAIL="<TEST_SA_EMAIL>" \
-   GOOGLE_PRIVATE_KEY="<TEST_SA_KEY>" \
-   node scripts/verify-google-sheets.js
-   ```
+### Этап A. Подготовка candidate env (локальный скрытый ввод, без чата и Git)
+Сохраните боевые переменные из **Vercel Production Environment Variables** во временный файл `/tmp/prod-candidate.env` (`chmod 600`) на FirstVDS (не трогая `/etc/alibros-web/app.env`), обязательно сохранив текущие `TELEGRAM_RELAY_URL` и `TELEGRAM_RELAY_SECRET`.
 
----
-
-## 4. Последовательность Production-переключения (Zero-Downtime для `www.alibros.ru`)
-
-> Выполняется **только после явного разрешения владельца**.
-
-1. **Проверить `order_number_seq` в Production DB (read-only):**
-   - Если последовательность отсутствует — применить идемпотентную миграцию `prisma/migrations/20261130000000_add_order_number_seq/migration.sql`.
-2. **Сохранить резервную копию Staging-конфига на FirstVDS:**
-   ```bash
-   cp -p /etc/alibros-web/app.env /etc/alibros-web/app.env.staging.bak
-   ```
-3. **Заполнить `/etc/alibros-web/app.env`** переменными из раздела 2 (напрямую на VPS, `chmod 640`, `chown root:alibros`).
-4. **Перезапустить сервис:**
-   ```bash
-   systemctl restart alibros-web.service
-   systemctl status alibros-web.service --no-pager
-   ```
-5. **Пост-проверка (сразу после запуска):**
-   - `curl -sS https://ru.alibros.ru/api/health` → `status: "healthy"`, `database: "connected"`, `region: "ru-mirror"`, `isFenced: false`.
-   - Войти реальным аккаунтом на `https://ru.alibros.ru/login` — убедиться, что видны существующие заказы, склады и фото из R2.
-   - Проверить на реальных устройствах **в РФ без VPN**:
-     - Android (Chrome, мобильный интернет МТС/Мегафон/Билайн/Теле2)
-     - Windows / ПК (Chrome/Edge, домашний Wi-Fi)
-     - iPhone (Safari, мобильный интернет)
-   - Проверить логи и DR-контур:
-     ```bash
-     journalctl -u alibros-web.service -n 50 --no-pager
-     /usr/local/bin/alibros-verify-dr-vm-security.sh
-     free -m
-     ```
-
----
-
-## 5. План мгновенного отката (< 10 секунд)
-
-Основной сайт `https://www.alibros.ru` (Vercel) работает полностью независимо и откатывать его не требуется.
-
-Для возврата `https://ru.alibros.ru` обратно на Staging:
+### Этап B. Предварительная проверка (`--dry-run`, 0 изменений)
 ```bash
+sudo /usr/local/bin/alibros-switch-ru-edge-to-production.sh --dry-run /tmp/prod-candidate.env
+```
+Проверяет синтаксис `KEY=VALUE`, наличие всех 19 обязательных переменных, точный Production host `ep-restless-wave-b9k0ye9q-pooler`, `sslmode=require`, `APP_REGION=ru-mirror`, отсутствие `APP_ROLE=standby`, длины секретов, `S3_BUCKET=alibros-logistics-files` и отсутствие `TELEGRAM_*_BOT_TOKEN` на VPS.
+
+### Этап C. Атомарное переключение + 7 проверок + автоматический rollback (`--apply`)
+```bash
+sudo /usr/local/bin/alibros-switch-ru-edge-to-production.sh --apply /tmp/prod-candidate.env --i-have-owner-approval
+shred -u /tmp/prod-candidate.env
+```
+Скрипт выполняет строго последовательно:
+1. Повторно валидирует candidate env и проверяет неизменность `/etc/alibros-dr/backup.env`.
+2. Создаёт проверяемую по SHA-256 резервную копию `/etc/alibros-web/app.env.staging.bak.<UTC_STAMP>` (и `/etc/alibros-web/app.env.staging.bak`).
+3. Атомарно заменяет `/etc/alibros-web/app.env` (`install` → `mv -f`, права `0640 root:alibros`).
+4. Перезапускает **только** `alibros-web.service` и ждёт готовности до 20с.
+5. Прогоняет 7 критических гейтов (таблица ниже).
+6. **При падении ЛЮБОГО гейта:** автоматически восстанавливает исходный Staging `app.env` из резервной копии, перезапускает `alibros-web.service` и проверяет, что сервер снова `active`, `healthy` и подключён к Staging (`ep-soft-silence-bgbl1fpn`).
+
+---
+
+## 3. Точные критерии PASS / FAIL
+
+| # | Гейт | Критерий PASS | Критерий FAIL (триггер auto-rollback) |
+|---|---|---|---|
+| **1** | `systemd` | `alibros-web.service` = `active` и отвечает `127.0.0.1:3000/api/health` ≤ 20с | Не запустился / timeout > 20с |
+| **2** | HTTPS Health & Fencing | `GET https://ru.alibros.ru/api/health` → `200`, `status=healthy`, `database=connected`, `region=ru-mirror`, `isFenced=false`, `writeAllowed=true`, `state=PRIMARY_ACTIVE` | Любой статус ≠ 200, `database != connected` или `isFenced=true` |
+| **3** | Production DB Identity | Read-only SQL: `neondb`, `project_id=wild-sea-86447159`, `branch_id=br-snowy-violet-b93o61cs`, `tables >= 23`, `order_number_seq=true` | Несовпадение проекта/ветки/БД или ошибка подключения |
+| **4** | JWT / Auth | `POST https://ru.alibros.ru/api/auth/login` на тестовый невалидный ввод → `HTTP 400/401` (0 ошибок 500) + `JWT_SECRET` (len ≥ 32, идентичен Vercel) | `HTTP 500` / ошибка конфигурации |
+| **5** | Telegram Relay | Read-only `getMe` (`bot=manager`) через `TELEGRAM_RELAY_URL` → `HTTP 200`, `"ok":true` (0 сообщений отправлено) | Статус ≠ 200 или `"ok":false` |
+| **6** | Production R2 | Read-only `aws s3api head-bucket --bucket alibros-logistics-files` → `exit 0` | Ошибка доступа / неверный ключ / неверный endpoint |
+| **7** | DR-изоляция | `/usr/local/bin/alibros-verify-dr-vm-security.sh` → `PASS=13, FAIL=0` | Любой `FAIL > 0` |
+| **8** | **Ручная проверка в РФ (после скрипта)** | Вход реальным аккаунтом с Android, Windows и iPhone **из РФ без VPN**, видны 15 складов, 9 заказов, фото R2, сессия держится после F5 | Не открывается / `ChunkLoadError` / ошибка авторизации → выполнить ручной откат (раздел 4) |
+
+---
+
+## 4. Ручной мгновенный откат (< 10 секунд)
+
+Если после прохождения автоматических гейтов выявлена проблема при ручной проверке на устройствах в РФ:
+```bash
+ssh root@141.133.190.68 '
 cp -p /etc/alibros-web/app.env.staging.bak /etc/alibros-web/app.env
+chmod 0640 /etc/alibros-web/app.env && chown root:alibros /etc/alibros-web/app.env
 systemctl restart alibros-web.service
+sleep 3 && curl -sS --http2 https://ru.alibros.ru/api/health; echo ""
+'
 ```
+После отката убедиться, что `DATABASE_URL` снова указывает на `ep-soft-silence-bgbl1fpn` (Staging). Основной `https://www.alibros.ru` не затрагивается ни при переключении, ни при откате.
 
-Для полной остановки российского узла (без влияния на DR и PostgreSQL 18.7):
-```bash
-systemctl stop alibros-web.service
-```
+---
+
+## 5. Список действий, требующих отдельного разрешения владельца
+1. Передача актуальных Production Environment Variables из **Vercel Dashboard** (`DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `CRON_SECRET`, `S3_*`, `TELEGRAM_MANAGER_GROUP_*`) во временный файл `/tmp/prod-candidate.env` на FirstVDS.
+2. Явное разрешение на запуск `switch-ru-edge-to-production.sh --apply ... --i-have-owner-approval`.
+3. Ручная проверка входа и просмотра данных на `https://ru.alibros.ru` с реальных устройств в РФ без VPN (Android, Windows, iPhone).
+4. *(Отдельный будущий этап)* Включение Production DR backups (`ALLOW_PRODUCTION_BACKUP=true`) — не входит в текущее переключение.
