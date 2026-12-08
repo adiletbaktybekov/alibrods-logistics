@@ -34,7 +34,7 @@ ssh root@141.133.190.68 'install -m 0755 -o root -g root /tmp/switch-ru-edge-to-
 ### Этап A. Подготовка защищённого candidate env (локальный скрытый ввод, без `/tmp`, чата и Git)
 1. Перед переключением убедитесь в **Cloudflare Dashboard → R2 → `alibros-logistics-files` → API Tokens**, что боевой R2-токен имеет права **`Object Read & Write`** (т.к. автоматический Gate 6 выполняет только read-only `head-bucket`, не проверяя `PutObject`/`DeleteObject`).
 2. Сохраните актуальные боевые переменные из **Vercel Dashboard → Production Environment Variables** в защищённый файл **`/etc/alibros-web/prod-candidate.env`** (`chmod 600`, владелец `root:root`, НЕ symlink, НЕ `/tmp/`), обязательно сохранив текущие `TELEGRAM_RELAY_URL` и `TELEGRAM_RELAY_SECRET`.
-   - Разрешены строго 19 обязательных ключей + опциональный `TELEGRAM_MANAGER_GROUP_TOPIC_ID`. Любые неизвестные ключи, дубликаты и `TELEGRAM_*_BOT_TOKEN` жёстко блокируются.
+   - Разрешены строго 18 обязательных ключей + 2 опциональных (`CRON_SECRET` — не требуется на RU Edge, пока Google Sheets отложен; `TELEGRAM_MANAGER_GROUP_TOPIC_ID` — если используется топик). Любые неизвестные ключи, дубликаты и `TELEGRAM_*_BOT_TOKEN` жёстко блокируются.
 
 ### Этап B. Предварительная проверка (`--dry-run`, 0 изменений)
 ```bash

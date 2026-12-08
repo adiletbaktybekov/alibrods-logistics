@@ -195,12 +195,12 @@ if mode == '--apply' and allow_non_root != '1' and st.st_uid != 0:
 # 2. Strict KEY=VALUE parsing: no duplicates, no unknown keys, no NUL/CR, strict quoting
 required_keys = {
     'NODE_ENV', 'APP_REGION', 'HOSTNAME', 'PORT', 'NEXT_PUBLIC_APP_URL', 'JWT_EXPIRES_IN',
-    'DATABASE_URL', 'DIRECT_URL', 'JWT_SECRET', 'CRON_SECRET',
+    'DATABASE_URL', 'DIRECT_URL', 'JWT_SECRET',
     'S3_ENDPOINT', 'S3_BUCKET', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY',
     'TELEGRAM_RELAY_URL', 'TELEGRAM_RELAY_SECRET',
     'TELEGRAM_ENABLE_GROUP_NOTIFICATIONS', 'TELEGRAM_MANAGER_GROUP_CHAT_ID',
 }
-optional_keys = {'TELEGRAM_MANAGER_GROUP_TOPIC_ID'}
+optional_keys = {'CRON_SECRET', 'TELEGRAM_MANAGER_GROUP_TOPIC_ID'}
 allowed_keys = required_keys | optional_keys
 
 raw_bytes = open(path, 'rb').read()
@@ -277,7 +277,7 @@ if u_dir.scheme not in ('postgres', 'postgresql') or u_dir.hostname != exp_direc
 # 5. Secret length checks (never print values)
 if len(env['JWT_SECRET']) < 32:
     raise SystemExit(f"FAIL: JWT_SECRET too short (len={len(env['JWT_SECRET'])}, need >=32)")
-if len(env['CRON_SECRET']) < 16:
+if 'CRON_SECRET' in env and len(env['CRON_SECRET']) < 16:
     raise SystemExit(f"FAIL: CRON_SECRET too short (len={len(env['CRON_SECRET'])}, need >=16)")
 if len(env['TELEGRAM_RELAY_SECRET']) < 24:
     raise SystemExit(f"FAIL: TELEGRAM_RELAY_SECRET too short (len={len(env['TELEGRAM_RELAY_SECRET'])}, need >=24)")

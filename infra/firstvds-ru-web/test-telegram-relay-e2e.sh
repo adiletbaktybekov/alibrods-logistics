@@ -23,65 +23,81 @@ if [[ ! "${TELEGRAM_RELAY_URL}" =~ ^https:// ]]; then
 fi
 
 BOT_ROLE="${TEST_TELEGRAM_BOT_ROLE:-client}"
-NOW_MS="$(python3 -c 'import time; print(int(time.time()*1000))')"
-IDEM_KEY="e2e-relay-verify-${NOW_MS}"
 
-echo "=== 1. Security Check: Unauthorized request (no Bearer) -> expect HTTP 401 ==="
-CODE_UNAUTH="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
-  -H 'Content-Type: application/json' \
-  --data "{\"bot\":\"${BOT_ROLE}\",\"method\":\"getMe\",\"params\":{}}" \
-  "${TELEGRAM_RELAY_URL}")"
-echo "  HTTP ${CODE_UNAUTH}"
-[ "${CODE_UNAUTH}" = "401" ] || { echo "FAIL: Expected 401, got ${CODE_UNAUTH}" >&2; exit 1; }
+# Pure Python HTTP helper: keeps TELEGRAM_RELAY_SECRET strictly in env (never in argv).
+export TELEGRAM_RELAY_URL TELEGRAM_RELAY_SECRET BOT_ROLE TEST_TELEGRAM_CHAT_ID="${TEST_TELEGRAM_CHAT_ID:-}"
+python3 - <<'PY'
+import json, os, sys, time, urllib.error, urllib.request
 
-echo "=== 2. Security Check: Disallowed method (setWebhook) -> expect HTTP 400 ==="
-CODE_BAD_METHOD="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
-  -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer ${TELEGRAM_RELAY_SECRET}" \
-  -H "X-Relay-Timestamp: ${NOW_MS}" \
-  --data "{\"bot\":\"${BOT_ROLE}\",\"method\":\"setWebhook\",\"params\":{}}" \
-  "${TELEGRAM_RELAY_URL}")"
-echo "  HTTP ${CODE_BAD_METHOD}"
-[ "${CODE_BAD_METHOD}" = "400" ] || { echo "FAIL: Expected 400, got ${CODE_BAD_METHOD}" >&2; exit 1; }
+relay_url = os.environ["TELEGRAM_RELAY_URL"]
+relay_secret = os.environ["TELEGRAM_RELAY_SECRET"]
+bot_role = os.environ["BOT_ROLE"]
+test_chat_id = os.environ.get("TEST_TELEGRAM_CHAT_ID", "").strip()
+now_ms = str(int(time.time() * 1000))
+idem_key = f"e2e-relay-verify-{now_ms}"
 
-echo "=== 3. Functional Check: Authenticated getMe via Relay -> expect HTTP 200 ==="
-RESP_GETME="$(curl -sS --max-time 15 -w '\n%{http_code}' -X POST \
-  -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer ${TELEGRAM_RELAY_SECRET}" \
-  -H "X-Relay-Timestamp: ${NOW_MS}" \
-  --data "{\"bot\":\"${BOT_ROLE}\",\"method\":\"getMe\",\"params\":{}}" \
-  "${TELEGRAM_RELAY_URL}")"
-CODE_GETME="$(printf '%s' "${RESP_GETME}" | tail -n 1)"
-BODY_GETME="$(printf '%s' "${RESP_GETME}" | sed '$d')"
-echo "  HTTP ${CODE_GETME} body=${BODY_GETME}"
-[ "${CODE_GETME}" = "200" ] || { echo "FAIL: getMe failed (HTTP ${CODE_GETME})" >&2; exit 1; }
+def post_relay(body_dict, include_auth=True, extra_headers=None, timeout=15):
+    headers = {"Content-Type": "application/json"}
+    if include_auth:
+        headers["Authorization"] = f"Bearer {relay_secret}"
+        headers["X-Relay-Timestamp"] = now_ms
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(
+        relay_url,
+        data=json.dumps(body_dict).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, dict(resp.headers.items()), resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers.items()), e.read().decode("utf-8", "replace")
 
-if [ -n "${TEST_TELEGRAM_CHAT_ID:-}" ]; then
-  echo "=== 4. Functional Check: sendMessage to TEST_TELEGRAM_CHAT_ID + Idempotency Replay ==="
-  SEND_PAYLOAD="$(python3 -c 'import json, sys; print(json.dumps({"bot": sys.argv[1], "method": "sendMessage", "params": {"chat_id": sys.argv[2], "text": f"[AliBros RU Edge E2E] Relay test OK ({sys.argv[3]})"}}))' "${BOT_ROLE}" "${TEST_TELEGRAM_CHAT_ID}" "${NOW_MS}")"
+print("=== 1. Security Check: Unauthorized request (no Bearer) -> expect HTTP 401 ===")
+code, _, _ = post_relay({"bot": bot_role, "method": "getMe", "params": {}}, include_auth=False, timeout=10)
+print(f"  HTTP {code}")
+if code != 401:
+    sys.exit(f"FAIL: Expected 401, got {code}")
 
-  R1="$(curl -sS --max-time 15 -w '\n%{http_code}' -X POST \
-    -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer ${TELEGRAM_RELAY_SECRET}" \
-    -H "X-Relay-Timestamp: ${NOW_MS}" \
-    -H "X-Idempotency-Key: ${IDEM_KEY}" \
-    --data "${SEND_PAYLOAD}" \
-    "${TELEGRAM_RELAY_URL}")"
-  C1="$(printf '%s' "${R1}" | tail -n 1)"
-  echo "  First send HTTP ${C1}"
-  [ "${C1}" = "200" ] || { echo "FAIL: sendMessage failed (HTTP ${C1})" >&2; exit 1; }
+print("=== 2. Security Check: Disallowed method (setWebhook) -> expect HTTP 400 ===")
+code, _, _ = post_relay({"bot": bot_role, "method": "setWebhook", "params": {}}, include_auth=True, timeout=10)
+print(f"  HTTP {code}")
+if code != 400:
+    sys.exit(f"FAIL: Expected 400, got {code}")
 
-  # Replay with same X-Idempotency-Key must return cached 200 with X-Relay-Replayed: true (no duplicate message!)
-  REPLAY_HDR="$(curl -sS --max-time 15 -D - -o /dev/null -X POST \
-    -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer ${TELEGRAM_RELAY_SECRET}" \
-    -H "X-Relay-Timestamp: ${NOW_MS}" \
-    -H "X-Idempotency-Key: ${IDEM_KEY}" \
-    --data "${SEND_PAYLOAD}" \
-    "${TELEGRAM_RELAY_URL}" | grep -i '^x-relay-replayed:' || true)"
-  echo "  Idempotency replay header: ${REPLAY_HDR:-<missing>}"
-else
-  echo "=== 4. Skipped sendMessage (set TEST_TELEGRAM_CHAT_ID to test real delivery to a test chat) ==="
-fi
+print("=== 3. Functional Check: Authenticated getMe via Relay -> expect HTTP 200 ===")
+code, _, body = post_relay({"bot": bot_role, "method": "getMe", "params": {}}, include_auth=True, timeout=15)
+print(f"  HTTP {code} body={body}")
+if code != 200:
+    sys.exit(f"FAIL: getMe failed (HTTP {code})")
+parsed = json.loads(body)
+if not parsed.get("ok"):
+    sys.exit("FAIL: getMe returned ok!=true")
 
-echo "[PASS] Telegram Relay E2E verification complete."
+if test_chat_id:
+    print("=== 4. Functional Check: sendMessage to TEST_TELEGRAM_CHAT_ID + Idempotency Replay ===")
+    payload = {
+        "bot": bot_role,
+        "method": "sendMessage",
+        "params": {
+            "chat_id": test_chat_id,
+            "text": f"[AliBros RU Edge E2E] Relay test OK ({now_ms})",
+        },
+    }
+    c1, _, _ = post_relay(payload, include_auth=True, extra_headers={"X-Idempotency-Key": idem_key})
+    print(f"  First send HTTP {c1}")
+    if c1 != 200:
+        sys.exit(f"FAIL: sendMessage failed (HTTP {c1})")
+
+    c2, hdrs2, _ = post_relay(payload, include_auth=True, extra_headers={"X-Idempotency-Key": idem_key})
+    replayed = next((v for k, v in hdrs2.items() if k.lower() == "x-relay-replayed"), "<missing>")
+    print(f"  Replay HTTP {c2}, X-Relay-Replayed: {replayed}")
+    if c2 != 200 or replayed.lower() != "true":
+        sys.exit(f"FAIL: Idempotency replay expected HTTP 200 + X-Relay-Replayed: true (got {c2}, {replayed})")
+else:
+    print("=== 4. Skipped sendMessage (set TEST_TELEGRAM_CHAT_ID to test real delivery to a test chat) ===")
+
+print("[PASS] Telegram Relay E2E verification complete.")
+PY

@@ -279,6 +279,18 @@ cp "${CAND_OK}" "${CAND_BAD}"; chmod 0600 "${CAND_BAD}"; echo "PRIMARY_FENCED=tr
 sed 's/^PORT=3000$/PORT=3000;touch \/tmp\/x/' "${CAND_OK}" > "${CAND_BAD}"; chmod 0600 "${CAND_BAD}"
 (! run_switch --dry-run "${CAND_BAD}" >/dev/null 2>&1) && record_pass "Negative --dry-run: rejects unquoted semicolon injection" || record_fail "Failed to reject unquoted injection"
 
+# Markdown-wrapped TELEGRAM_RELAY_URL
+sed 's|^TELEGRAM_RELAY_URL=.*|TELEGRAM_RELAY_URL="[https://www.alibros.ru/api/internal/telegram-relay](https://www.alibros.ru/api/internal/telegram-relay)"|' "${CAND_OK}" > "${CAND_BAD}"; chmod 0600 "${CAND_BAD}"
+(! run_switch --dry-run "${CAND_BAD}" >/dev/null 2>&1) && record_pass "Negative --dry-run: rejects Markdown-wrapped TELEGRAM_RELAY_URL" || record_fail "Failed to reject Markdown URL"
+
+# Optional CRON_SECRET omitted (Google Sheets deferred)
+grep -v '^CRON_SECRET=' "${CAND_OK}" > "${CAND_BAD}"; chmod 0600 "${CAND_BAD}"
+run_switch --dry-run "${CAND_BAD}" >/dev/null && record_pass "Positive --dry-run: accepts candidate without optional CRON_SECRET" || record_fail "Failed to accept omitted optional CRON_SECRET"
+
+# Short CRON_SECRET when provided
+sed 's/^CRON_SECRET=.*/CRON_SECRET="too-short"/' "${CAND_OK}" > "${CAND_BAD}"; chmod 0600 "${CAND_BAD}"
+(! run_switch --dry-run "${CAND_BAD}" >/dev/null 2>&1) && record_pass "Negative --dry-run: rejects short CRON_SECRET (<16) when provided" || record_fail "Failed to reject short CRON_SECRET"
+
 # Missing approval flag
 (! run_switch --apply "${CAND_OK}" >/dev/null 2>&1) && record_pass "Negative --apply: rejects missing --i-have-owner-approval" || record_fail "Failed to reject missing approval"
 
